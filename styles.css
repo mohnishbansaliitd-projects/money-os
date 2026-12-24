@@ -2259,14 +2259,26 @@ ol {
 
 .kp-tray {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 10px 11px;
   border-radius: 14px;
   background: var(--sage-soft);
   border: 1px solid var(--sage);
+}
+
+.kp-tray-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.kp-tray-top > :first-child {
+  min-width: 0;
 }
 
 .kp-tray-amount {
@@ -3258,6 +3270,259 @@ ol {
 
 .token-guide-link:hover {
   border-color: var(--border-strong);
+}
+
+/* ==========================================================================
+   v5 — Pending Payment Return Banner, Keypad Pay Row & Pay/Regulars Sheet
+   ========================================================================== */
+
+/* Pending Payment Return Banner (Today Tab) */
+.pending-pay-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--sage-soft);
+  border: 1px solid var(--sage);
+}
+
+.pending-pay-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pending-pay-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.pending-pay-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-pay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pending-pay-actions .btn {
+  min-height: 38px;
+  font-size: 12.5px;
+  padding: 0 13px;
+}
+
+/* Keypad Pay Actions Row & Header Actions */
+.kp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kp-pay-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  margin-top: 0;
+  padding-top: 8px;
+  border-top: 1px solid rgba(47, 93, 80, 0.22);
+}
+
+:root[data-theme="dark"] .kp-pay-row {
+  border-top-color: rgba(78, 154, 132, 0.28);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .kp-pay-row {
+    border-top-color: rgba(78, 154, 132, 0.28);
+  }
+}
+
+.pay-app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, transform 0.12s var(--ease-out);
+}
+
+.pay-app-btn:hover {
+  border-color: var(--ink);
+}
+
+/* Pay & Saved IITD Regulars Half-Sheet */
+.payee-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.payee-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s var(--ease-out);
+}
+
+.payee-card:hover {
+  border-color: var(--border-strong);
+}
+
+.payee-card.selected {
+  border-color: var(--ink);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+.payee-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.payee-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.payee-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.payee-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.payee-badge.is-verified {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.payee-badge.is-set {
+  background: var(--neutral-soft);
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+
+.payee-badge.is-empty {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.pay-cta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pay-cta-grid .btn {
+  min-height: 48px;
+  font-size: 13.5px;
+  font-weight: 650;
+  padding: 0 10px;
+}
+
+.scan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, transform 0.12s var(--ease-out);
+}
+
+.camera-preview-wrap {
+  width: 100%;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #000000;
+}
+
+.camera-video {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  display: block;
+}
+
+.npci-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pay-app-btn:active,
+  .payee-card:active,
+  .scan-btn:active {
+    transform: scale(0.985);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

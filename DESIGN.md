@@ -124,3 +124,8 @@ Beyond the base contract, `styles.css` includes optional semantic helpers:
 - **Setup Banner (`.setup-banner`):** Compact sage-tinted hairline prompt on `Today` until Cloud Sync is connected.
 - **Scannable QR Card (`.qr-card`, `.qr-frame`, `.qr-caption`):** `.qr-frame` forces pure `#FFFFFF !important` background + `#E5E3DC` border around a `204×204` SVG in both Light and Dark modes so iPhone Camera scans cleanly.
 - **Shortcuts & Token Links:** `.shortcut-mode-row` (compact `auto=1` / `auto=0` segmented toggle), `.shortcut-test-btn`, `.token-guide-link` (pill link matching `.btn-secondary`).
+
+## 11. v5 Components (Pending Payment Banner, Keypad Pay Row & Regulars Sheet)
+- **Pending Payment Banner:** `.pending-pay-card` (sage-tinted hairline card on `Today`), `.pending-pay-top`, `.pending-pay-title`, `.pending-pay-sub`, `.pending-pay-actions`.
+- **Keypad Pay Row:** `.kp-header-actions` (`Pay / Regulars` + `Full Sheet`), `.kp-pay-row` inside `.kp-tray`, `.pay-app-btn` (`36px` hairline PhonePe/GPay pills).
+- **Pay & Saved IITD Regulars Sheet:** `.payee-list`, `.payee-card` (`.selected` crisp `--ink` inset ring), `.payee-info`/`.payee-name`/`.payee-meta`, `.payee-badge` (`.is-verified` sage, `.is-set` neutral, `.is-empty` amber), `.pay-cta-grid` (`48px` dual CTAs), `.scan-btn`, `.camera-preview-wrap`/`.camera-video`, `.npci-note`.

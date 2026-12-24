@@ -1,7 +1,7 @@
-// Money OS — IITD Edition (v4)
+// Money OS — IITD Edition (v5)
 // Offline-first cache-first Service Worker
 
-const CACHE_NAME = 'money-os-v4';
+const CACHE_NAME = 'money-os-v5';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const PRECACHE_ASSETS = [
   './manifest.webmanifest',
   './src/model.js',
   './src/upi_parser.js',
+  './src/upi_pay.js',
   './src/cloud_sync.js',
   './src/qr.js',
   './src/storage.js',

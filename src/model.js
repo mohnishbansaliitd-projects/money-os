@@ -253,7 +253,7 @@ export const SMART_TAGS = [
 
 const PARENT_CATEGORIES = ['Nutrition', 'Essentials', 'Academics', 'Gear'];
 const PARENT_STATUS_ORDER = ['to-ask', 'requested', 'got'];
-const TX_SOURCES = ['manual', 'upi-sms', 'upi-csv', 'deeplink'];
+const TX_SOURCES = ['manual', 'upi-sms', 'upi-csv', 'deeplink', 'upi-pay'];
 const INVESTING_STEP_KEYS = ['cushion', 'learnBasics', 'directSip'];
 const DELETED_IDS_CAP = 300;
 const DAILY_OTHER_IDS = ['commute', 'essentials', 'subscriptions', 'books'];
@@ -491,7 +491,7 @@ function sortTransactions(txs) {
 export function createEmptyState(allowance = 20000, refDate = new Date()) {
   const activeMonth = monthKeyFromDate(todayISO(refDate));
   return {
-    version: 3,
+    version: 5,
     allowance: Math.round(Number(allowance) || 20000),
     theme: 'auto',
     activeMonth,
@@ -515,6 +515,8 @@ export function createEmptyState(allowance = 20000, refDate = new Date()) {
     },
     subscriptions: [],
     parentAskItems: [],
+    savedPayees: [],
+    pendingPayment: null,
     rolloverHistory: [],
   };
 }
@@ -567,7 +569,7 @@ export function createSampleState(refDate = new Date()) {
   const caps = getBucketCaps(20000, { parentsCoverProtein: true });
 
   return {
-    version: 3,
+    version: 5,
     allowance: 20000,
     theme: 'auto',
     activeMonth,
@@ -615,6 +617,13 @@ export function createSampleState(refDate = new Date()) {
       { id: 'pa-books', name: 'Sem 4 Textbooks & Notebooks', category: 'Academics', estCost: 1100, status: 'to-ask', note: 'Before mid-sems', updatedAt: stamp },
       { id: 'pa-gear', name: 'Running Shoes / Gym Belt', category: 'Gear', estCost: 3500, status: 'got', note: 'Picked up at home', updatedAt: stamp },
     ],
+    // Safe templates ONLY — pa is intentionally empty so no fake UPI IDs hit real strangers
+    savedPayees: [
+      { id: 'payee_nightmess', name: 'Night Mess', pa: '', pn: 'Night Mess IITD', bucketId: 'campus', tags: ['#night-mess', '#campus'], rawParams: {}, updatedAt: stamp },
+      { id: 'payee_nescafe', name: 'Nescafe IITD', pa: '', pn: 'Nescafe IITD', bucketId: 'campus', tags: ['#nescafe', '#campus'], rawParams: {}, updatedAt: stamp },
+      { id: 'payee_sda', name: 'SDA Momos / Snacks', pa: '', pn: 'SDA Market', bucketId: 'sda', tags: ['#sda', '#momos'], rawParams: {}, updatedAt: stamp },
+    ],
+    pendingPayment: null,
     rolloverHistory: [],
   };
 }
@@ -1009,6 +1018,131 @@ export function formatParentsWhatsAppList(items) {
   lines.push('');
   lines.push(`Total approx: ${formatINR(total)}`);
   return lines.join('\n');
+}
+
+// --- Saved IITD Regulars & Pending Payment helpers (v5) ---
+
+function sanitizeRawParams(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof k === 'string' && v !== undefined && v !== null && String(v).trim() !== '') {
+      out[k] = String(v).trim();
+    }
+  }
+  return out;
+}
+
+export function upsertSavedPayee(state, payee) {
+  const name = String(payee?.name || payee?.pn || '').trim();
+  if (!name) return state;
+  const id = typeof payee?.id === 'string' && payee.id.trim() ? payee.id.trim() : makeId('payee');
+  const bucketId = BUCKET_MAP[payee?.bucketId] ? payee.bucketId : 'campus';
+  const pa = typeof payee?.pa === 'string' ? payee.pa.trim() : '';
+  const pn = typeof payee?.pn === 'string' && payee.pn.trim() ? payee.pn.trim() : name;
+  const tags = normalizeTagsList(payee?.tags);
+  const rawParams = sanitizeRawParams(payee?.rawParams);
+  const stamp = nowISO();
+
+  const entry = {
+    id,
+    name,
+    pa,
+    pn,
+    bucketId,
+    tags,
+    rawParams,
+    updatedAt: stamp,
+  };
+
+  const prev = Array.isArray(state.savedPayees) ? state.savedPayees : [];
+  const exists = prev.some((p) => p.id === id);
+  const next = exists ? prev.map((p) => (p.id === id ? entry : p)) : [...prev, entry];
+
+  return {
+    ...state,
+    updatedAt: stamp,
+    savedPayees: next,
+  };
+}
+
+export function deleteSavedPayee(state, id) {
+  const prev = Array.isArray(state.savedPayees) ? state.savedPayees : [];
+  const next = prev.filter((p) => p.id !== id);
+  if (next.length === prev.length) return state;
+  const stamp = nowISO();
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    savedPayees: next,
+  };
+}
+
+export function setPendingPayment(state, pending) {
+  if (!pending || typeof pending !== 'object') {
+    return { ...state, pendingPayment: null };
+  }
+  const amount = Math.round(Number(pending.amount) || 0);
+  if (amount <= 0) return state;
+  const bucketId = BUCKET_MAP[pending.bucketId] ? pending.bucketId : 'campus';
+  const payeeName = String(pending.payeeName || pending.name || BUCKET_MAP[bucketId].shortName).trim();
+  const pa = typeof pending.pa === 'string' ? pending.pa.trim() : '';
+  const note = String(pending.note || payeeName).trim();
+  const tags = normalizeTagsList(pending.tags);
+  const app = String(pending.app || '').toLowerCase() === 'gpay' ? 'GPay' : 'PhonePe';
+
+  return {
+    ...state,
+    pendingPayment: {
+      id: typeof pending.id === 'string' && pending.id.trim() ? pending.id.trim() : makeId('pend'),
+      amount,
+      payeeName,
+      pa,
+      bucketId,
+      note,
+      tags,
+      app,
+      createdAt: Number(pending.createdAt) || Date.now(),
+    },
+  };
+}
+
+export function confirmPendingPayment(state, refDate = new Date()) {
+  const pending = state.pendingPayment;
+  if (!pending || typeof pending !== 'object') {
+    return { state, tx: null };
+  }
+  const txId = makeId('tx');
+  const stamp = nowISO();
+  const withTx = addTransaction(state, {
+    id: txId,
+    date: todayISO(refDate),
+    amount: pending.amount,
+    bucketId: pending.bucketId,
+    note: pending.note || pending.payeeName || BUCKET_MAP[pending.bucketId]?.shortName || 'UPI Payment',
+    tags: pending.tags || [],
+    source: 'upi-pay',
+    upiRef: null,
+    updatedAt: stamp,
+  });
+  const tx = withTx.transactions.find((t) => t.id === txId) || null;
+  return {
+    state: {
+      ...withTx,
+      updatedAt: stamp,
+      pendingPayment: null,
+    },
+    tx,
+  };
+}
+
+export function cancelPendingPayment(state) {
+  if (!state.pendingPayment) return state;
+  return {
+    ...state,
+    pendingPayment: null,
+  };
 }
 
 export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate = new Date()) {
@@ -1421,13 +1555,14 @@ export function mergeStates(localState, remoteState) {
   const wishlistItems = mergeArrayByKey(local.wishlistItems, remote.wishlistItems, 'id', deletedMap);
   const subscriptions = mergeArrayByKey(local.subscriptions, remote.subscriptions, 'id', deletedMap);
   const parentAskItems = mergeArrayByKey(local.parentAskItems, remote.parentAskItems, 'id', deletedMap);
+  const savedPayees = mergeArrayByKey(local.savedPayees, remote.savedPayees, 'id', deletedMap);
   const rolloverHistory = mergeArrayByKey(local.rolloverHistory, remote.rolloverHistory, 'month', null);
 
   // Scalar settings prefer newer top-level updatedAt
   const primary = tsOf(remote.updatedAt) > tsOf(local.updatedAt) ? remote : local;
 
   return {
-    version: 3,
+    version: 5,
     allowance: primary.allowance,
     theme: primary.theme,
     activeMonth: primary.activeMonth,
@@ -1447,6 +1582,9 @@ export function mergeStates(localState, remoteState) {
     yuluWallet: { ...(primary.yuluWallet || { balance: 0, lastTopUp: null, ridesLogged: 0 }) },
     subscriptions,
     parentAskItems,
+    savedPayees,
+    // Keep pendingPayment local-safe (never overwrite local waiting confirmation!)
+    pendingPayment: local.pendingPayment || remote.pendingPayment || null,
     rolloverHistory,
   };
 }
@@ -1605,8 +1743,47 @@ export function validateAndNormalizeState(parsed) {
     directSip: Boolean(invRaw.directSip),
   };
 
+  const savedPayees = Array.isArray(parsed.savedPayees)
+    ? parsed.savedPayees
+        .filter((p) => p && typeof p === 'object' && (typeof p.name === 'string' && p.name.trim()))
+        .map((p) => {
+          const name = p.name.trim();
+          return {
+            id: typeof p.id === 'string' && p.id.trim() ? p.id.trim() : makeId('payee'),
+            name,
+            pa: typeof p.pa === 'string' ? p.pa.trim() : '',
+            pn: typeof p.pn === 'string' && p.pn.trim() ? p.pn.trim() : name,
+            bucketId: BUCKET_MAP[p.bucketId] ? p.bucketId : 'campus',
+            tags: normalizeTagsList(p.tags),
+            rawParams: sanitizeRawParams(p.rawParams),
+            updatedAt: typeof p.updatedAt === 'string' && tsOf(p.updatedAt) > 0 ? p.updatedAt : fallbackStamp,
+          };
+        })
+    : [];
+
+  let pendingPayment = null;
+  if (parsed.pendingPayment && typeof parsed.pendingPayment === 'object' && !Array.isArray(parsed.pendingPayment)) {
+    const pp = parsed.pendingPayment;
+    const amt = Math.round(Number(pp.amount) || 0);
+    if (amt > 0) {
+      const bucketId = BUCKET_MAP[pp.bucketId] ? pp.bucketId : 'campus';
+      const payeeName = String(pp.payeeName || BUCKET_MAP[bucketId].shortName).trim();
+      pendingPayment = {
+        id: typeof pp.id === 'string' && pp.id.trim() ? pp.id.trim() : makeId('pend'),
+        amount: amt,
+        payeeName,
+        pa: typeof pp.pa === 'string' ? pp.pa.trim() : '',
+        bucketId,
+        note: String(pp.note || payeeName).trim(),
+        tags: normalizeTagsList(pp.tags),
+        app: String(pp.app || '').toLowerCase() === 'gpay' ? 'GPay' : 'PhonePe',
+        createdAt: Number.isFinite(Number(pp.createdAt)) ? Number(pp.createdAt) : Date.now(),
+      };
+    }
+  }
+
   return {
-    version: 3,
+    version: 5,
     allowance,
     theme,
     activeMonth,
@@ -1626,6 +1803,8 @@ export function validateAndNormalizeState(parsed) {
     yuluWallet,
     subscriptions,
     parentAskItems,
+    savedPayees,
+    pendingPayment,
     rolloverHistory,
   };
 }

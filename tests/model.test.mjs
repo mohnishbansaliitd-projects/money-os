@@ -13,11 +13,14 @@ import {
   addParentAskItem,
   addSubscription,
   addTransaction,
+  cancelPendingPayment,
   computeMonthMetrics,
+  confirmPendingPayment,
   createEmptyState,
   createSampleState,
   cycleParentAskStatus,
   deleteParentAskItem,
+  deleteSavedPayee,
   deleteSubscription,
   deleteTransaction,
   ensureMonth,
@@ -36,12 +39,14 @@ import {
   normalizeTag,
   performMonthEndRollover,
   prevMonthKey,
+  setPendingPayment,
   sortTransaction,
   todayISO,
   toggleInvestingStep,
   toggleRingFence,
   topUpYuluWallet,
   updateTransaction,
+  upsertSavedPayee,
   validateAndNormalizeState,
 } from '../src/model.js';
 
@@ -68,6 +73,12 @@ import {
   generateQRMatrix,
   renderQRSVG,
 } from '../src/qr.js';
+
+import {
+  buildUpiPaymentURL,
+  formatPayeeBadge,
+  parseUpiQRString,
+} from '../src/upi_pay.js';
 
 import {
   SAMPLE_UPI_SMS,
@@ -763,4 +774,145 @@ test('zero-dependency ISO QR generator handles short strings and 200+ char ?pair
   const svgPair = renderQRSVG(pairURL, 220);
   assert.match(svgPair, /<path d="/);
   assert.throws(() => generateQRMatrix('x'.repeat(400)), /too large/i);
+});
+
+test('v5 UPI QR parser, PhonePe/GPay deep-link builder, and formatPayeeBadge', () => {
+  // Full official merchant QR string preserving mc, mode, orgid, sign, mid
+  const fullQR =
+    'upi://pay?pa=paytmqr281005050101@paytm&pn=Night%20Mess%20IITD&mc=5812&mode=02&orgid=159761&sign=MEUCIQD1234&mid=M123';
+  const parsed = parseUpiQRString(fullQR);
+  assert.ok(parsed);
+  assert.equal(parsed.pa, 'paytmqr281005050101@paytm');
+  assert.equal(parsed.pn, 'Night Mess IITD');
+  assert.equal(parsed.rawParams.mc, '5812');
+  assert.equal(parsed.rawParams.sign, 'MEUCIQD1234');
+  assert.equal(parsed.rawParams.orgid, '159761');
+  assert.equal(parsed.rawParams.mid, 'M123');
+  assert.equal(parsed.isMerchantLikely, true);
+  assert.equal(formatPayeeBadge(parsed), 'Verified QR');
+
+  // Bare VPA
+  const bare = parseUpiQRString('example.merchant@okaxis');
+  assert.ok(bare);
+  assert.equal(bare.pa, 'example.merchant@okaxis');
+  assert.deepEqual(bare.rawParams, {});
+  assert.equal(formatPayeeBadge(bare), 'UPI ID set');
+  assert.equal(formatPayeeBadge({ pa: '', rawParams: {} }), 'Add UPI ID');
+
+  // Reject invalid strings
+  assert.equal(parseUpiQRString(''), null);
+  assert.equal(parseUpiQRString('not-a-upi-id'), null);
+  assert.equal(parseUpiQRString('upi://pay?pn=MissingPA'), null);
+  assert.equal(parseUpiQRString('upi://pay?pa=bad@x'), null);
+
+  // Bare launchers when no VPA
+  assert.equal(buildUpiPaymentURL({ app: 'phonepe', pa: '' }), 'phonepe://');
+  assert.equal(buildUpiPaymentURL({ app: 'gpay', pa: '' }), 'tez://');
+
+  // Full PhonePe & GPay deep-links with preserved merchant params & 2-decimal am
+  const pp = buildUpiPaymentURL({
+    app: 'phonepe',
+    pa: parsed.pa,
+    pn: parsed.pn,
+    amount: 70,
+    note: 'Night Mess',
+    rawParams: { ...parsed.rawParams, am: '999.00', cu: 'USD' }, // reserved keys ignored
+  });
+  assert.ok(pp.startsWith('phonepe://pay?'));
+  assert.match(pp, /am=70\.00/);
+  assert.match(pp, /cu=INR/);
+  assert.match(pp, /pn=Night%20Mess%20IITD/);
+  assert.match(pp, /mc=5812/);
+  assert.match(pp, /sign=MEUCIQD1234/);
+  assert.doesNotMatch(pp, /999\.00/);
+
+  const gp = buildUpiPaymentURL({
+    app: 'gpay',
+    pa: 'example.merchant@okaxis',
+    pn: 'SDA Shop',
+    amount: 0,
+    note: 'Momos',
+  });
+  assert.ok(gp.startsWith('tez://upi/pay?'));
+  assert.doesNotMatch(gp, /[?&]am=/);
+  assert.match(gp, /cu=INR/);
+});
+
+test('v5 savedPayees safety, pendingPayment confirm/cancel, and mergeStates tombstones', () => {
+  const ref = new Date(2026, 11, 24);
+  const sample = createSampleState(ref);
+  assert.equal(sample.savedPayees.length, 3);
+  for (const p of sample.savedPayees) {
+    assert.equal(p.pa, '', 'sample payees MUST have empty pa for safety');
+  }
+  assert.equal(sample.pendingPayment, null);
+
+  let state = createEmptyState(20000, ref);
+  state = upsertSavedPayee(state, {
+    id: 'payee_1',
+    name: 'Hostel Juice',
+    pa: 'juice@okicici',
+    pn: 'Hostel Juice',
+    bucketId: 'campus',
+    tags: ['Juice', '#campus'],
+    rawParams: { mc: '5812' },
+  });
+  assert.equal(state.savedPayees.length, 1);
+  assert.deepEqual(state.savedPayees[0].tags, ['#juice', '#campus']);
+
+  // Pending payment set -> cancel -> set -> confirm logs source: 'upi-pay'
+  state = setPendingPayment(state, {
+    amount: 120,
+    payeeName: 'Hostel Juice',
+    pa: 'juice@okicici',
+    bucketId: 'campus',
+    note: 'Banana Shake',
+    tags: ['#protein'],
+    app: 'gpay',
+  });
+  assert.equal(state.pendingPayment.app, 'GPay');
+  state = cancelPendingPayment(state);
+  assert.equal(state.pendingPayment, null);
+
+  state = setPendingPayment(state, {
+    amount: 120,
+    payeeName: 'Hostel Juice',
+    pa: 'juice@okicici',
+    bucketId: 'campus',
+    note: 'Banana Shake',
+    tags: ['#protein'],
+    app: 'phonepe',
+  });
+  const confirmed = confirmPendingPayment(state, ref);
+  assert.equal(confirmed.state.pendingPayment, null);
+  assert.equal(confirmed.tx.source, 'upi-pay');
+  assert.equal(confirmed.tx.amount, 120);
+  assert.equal(confirmed.tx.date, '2026-12-24');
+
+  // mergeStates: unions savedPayees, honors tombstones, protects local pendingPayment
+  const t1 = '2026-12-24T10:00:00.000Z';
+  const t2 = '2026-12-24T11:00:00.000Z';
+  const local = setPendingPayment(
+    validateAndNormalizeState({
+      updatedAt: t2,
+      deletedIds: [{ id: 'p_del', deletedAt: t2 }],
+      savedPayees: [
+        { id: 'p_a', name: 'A Local', pa: 'a@okaxis', bucketId: 'campus', updatedAt: t2 },
+      ],
+    }),
+    { amount: 50, payeeName: 'Waiting Local', bucketId: 'campus', app: 'phonepe' }
+  );
+  const remote = validateAndNormalizeState({
+    updatedAt: t1,
+    savedPayees: [
+      { id: 'p_a', name: 'A Old', pa: 'old@okaxis', bucketId: 'campus', updatedAt: t1 },
+      { id: 'p_b', name: 'B Remote', pa: 'b@okhdfc', bucketId: 'sda', updatedAt: t1 },
+      { id: 'p_del', name: 'Deleted', pa: 'del@ybl', bucketId: 'campus', updatedAt: t1 },
+    ],
+    pendingPayment: { amount: 999, payeeName: 'Remote Pending', bucketId: 'parties', app: 'gpay' },
+  });
+  const merged = mergeStates(local, remote);
+  assert.deepEqual(merged.savedPayees.map((p) => p.id).sort(), ['p_a', 'p_b']);
+  assert.equal(merged.savedPayees.find((p) => p.id === 'p_a').name, 'A Local');
+  assert.equal(merged.pendingPayment.payeeName, 'Waiting Local');
 });

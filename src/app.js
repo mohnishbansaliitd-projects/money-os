@@ -42,9 +42,20 @@ import {
   cycleParentAskStatus,
   deleteParentAskItem,
   formatParentsWhatsAppList,
+  upsertSavedPayee,
+  deleteSavedPayee,
+  setPendingPayment,
+  confirmPendingPayment,
+  cancelPendingPayment,
   computeMonthMetrics,
   performMonthEndRollover,
 } from './model.js';
+
+import {
+  parseUpiQRString,
+  buildUpiPaymentURL,
+  formatPayeeBadge,
+} from './upi_pay.js';
 
 import {
   SAMPLE_UPI_SMS,
@@ -224,10 +235,27 @@ const ui = {
   syncBusy: false,
   syncError: '',
   shortcutAutoLog: true,
-  sheet: null, // null | { type: 'tx'|'wishlist'|'upi', ... }
+  sheet: null, // null | { type: 'tx'|'wishlist'|'upi'|'pay', ... }
   toastTimer: null,
   lastUndo: null,
 };
+
+// Active camera stream for optional QR scanner (always stopped on close/tab switch)
+let scanStream = null;
+let scanLoopTimer = null;
+
+function stopScanCamera() {
+  if (scanLoopTimer) {
+    clearInterval(scanLoopTimer);
+    scanLoopTimer = null;
+  }
+  if (scanStream) {
+    try {
+      scanStream.getTracks().forEach((t) => t.stop());
+    } catch {}
+    scanStream = null;
+  }
+}
 
 // DOM refs
 const viewRoot = document.getElementById('view-root');
@@ -476,13 +504,20 @@ function renderKeypadCard(metrics) {
   const trayHtml = ui.kpTrayTotal > 0
     ? `
       <div class="kp-tray" id="kp-tray-box">
-        <div style="min-width:0;">
-          <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
-          <div class="kp-tray-meta" id="kp-tray-meta">${esc(trayPartsText)}</div>
+        <div class="kp-tray-top">
+          <div style="min-width:0;">
+            <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
+            <div class="kp-tray-meta" id="kp-tray-meta">${esc(trayPartsText)}</div>
+          </div>
+          <div class="kp-tray-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
+            <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+          </div>
         </div>
-        <div class="kp-tray-actions">
-          <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
-          <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+        <div class="kp-pay-row">
+          <span class="muted" style="font-size:11px;font-weight:600;margin-right:auto;">Or pay via:</span>
+          <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="phonepe">${icon('send', 12)} PhonePe</button>
+          <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="gpay">${icon('wallet', 12)} GPay</button>
         </div>
       </div>
     `
@@ -492,7 +527,10 @@ function renderKeypadCard(metrics) {
     <div class="keypad-card" aria-label="Quick-log keypad">
       <div class="row-between">
         <span class="eyebrow">Quick-Log Keypad</span>
-        <button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="open-new-tx">Full Sheet</button>
+        <div class="kp-header-actions">
+          <button type="button" class="pay-app-btn" style="min-height:26px;padding:0 9px;font-size:11px;" data-action="open-pay-sheet">${icon('send', 11)} Pay / Regulars</button>
+          <button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="open-new-tx">Full Sheet</button>
+        </div>
       </div>
       <div class="kp-tabs" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
       ${yuluStrip}
@@ -600,9 +638,29 @@ function renderToday(metrics) {
     `
     : '';
 
+  const pending = state.pendingPayment;
+  const pendingBanner = pending
+    ? `
+      <div class="pending-pay-card" role="status">
+        <div class="pending-pay-top">
+          <div style="min-width:0;">
+            <div class="pending-pay-title">Paid ${esc(formatINR(pending.amount))} to ${esc(pending.payeeName || 'Shop')} via ${esc(pending.app || 'UPI')}?</div>
+            <div class="pending-pay-sub">${esc(BUCKET_MAP[pending.bucketId]?.shortName || pending.bucketId)}${pending.note ? ` · ${esc(pending.note)}` : ''}${(pending.tags || []).length ? ` · ${esc(pending.tags.join(' '))}` : ''}</div>
+          </div>
+          <span class="status-pill is-sage">Pending</span>
+        </div>
+        <div class="pending-pay-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="pending-confirm">${icon('check', 14)} Confirm &amp; Log</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="pending-dismiss">Dismiss</button>
+        </div>
+      </div>
+    `
+    : '';
+
   return `
     <section class="view active" data-view="today">
       ${renderHeader('Money OS')}
+      ${pendingBanner}
       ${sampleBanner}
       ${setupBanner}
 
@@ -1451,9 +1509,143 @@ function openUpiSheet(initialText = '', initialMode = 'parse') {
 }
 
 function closeSheet() {
+  stopScanCamera();
   ui.sheet = null;
   sheetBackdrop.classList.remove('open');
   sheetBackdrop.setAttribute('aria-hidden', 'true');
+}
+
+function openPaySheet(preferredApp = null) {
+  const section = getActiveKeypadSection();
+  const payees = state.savedPayees || [];
+  const defaultPayee = payees[0] || null;
+  ui.sheet = {
+    type: 'pay',
+    preferredApp: preferredApp || null,
+    selectedPayeeId: defaultPayee ? defaultPayee.id : null,
+    amount: ui.kpTrayTotal > 0 ? ui.kpTrayTotal : '',
+    note: ui.kpCustomTag && !ui.kpCustomTag.trim().startsWith('#')
+      ? ui.kpCustomTag.trim()
+      : (defaultPayee ? defaultPayee.name : (section.note || section.label)),
+    tags: ui.kpCustomTag && ui.kpCustomTag.trim().startsWith('#')
+      ? [normalizeTag(ui.kpCustomTag)].filter(Boolean)
+      : (defaultPayee ? [...(defaultPayee.tags || [])] : [...(section.tags || [])]),
+    bucketId: defaultPayee ? defaultPayee.bucketId : section.bucketId,
+    formOpen: false,
+    editPayeeId: null,
+    draftQr: '',
+    draftName: '',
+    draftPa: '',
+    draftPn: '',
+    draftBucket: section.bucketId || 'campus',
+    draftTags: '',
+    draftRawParams: {},
+    cameraActive: false,
+    cameraMsg: '',
+  };
+  openSheetOverlay();
+}
+
+function renderPaySheet() {
+  const s = ui.sheet;
+  const payees = state.savedPayees || [];
+  const selected = payees.find((p) => p.id === s.selectedPayeeId) || null;
+  const amtNum = Math.max(0, Math.round(Number(s.amount) || 0));
+  const amtSuffix = amtNum > 0 ? ` ${formatINR(amtNum)}` : '';
+
+  const listHtml = payees.length
+    ? payees.map((p) => {
+        const badge = formatPayeeBadge(p);
+        const badgeCls = badge === 'Verified QR' ? 'is-verified' : badge === 'UPI ID set' ? 'is-set' : 'is-empty';
+        const isSel = selected && selected.id === p.id;
+        return `
+          <div class="payee-card${isSel ? ' selected' : ''}" data-action="pay-select-payee" data-id="${esc(p.id)}" role="button" tabindex="0">
+            <div class="payee-info">
+              <span class="payee-name">${esc(p.name)}</span>
+              <span class="payee-meta">${esc(BUCKET_MAP[p.bucketId]?.shortName || p.bucketId)} · ${p.pa ? esc(p.pa) : 'No UPI ID yet'}</span>
+            </div>
+            <span class="payee-badge ${badgeCls}">${esc(badge)}</span>
+            <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-edit-payee" data-id="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">${icon('edit', 14)}</button>
+            <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-delete-payee" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 14)}</button>
+          </div>
+        `;
+      }).join('')
+    : `<div class="muted" style="font-size:12px;">No saved regulars yet — add Night Mess, Nescafe, or paste a shop QR below.</div>`;
+
+  const hasBarcodeDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
+  const formHtml = s.formOpen
+    ? `
+      <form class="inline-add-form" id="payee-form">
+        <div class="row-between">
+          <strong style="font-size:12.5px;">${s.editPayeeId ? 'Edit Regular' : 'Add IITD Regular'}</strong>
+          <button type="button" class="scan-btn" style="min-height:30px;padding:0 9px;font-size:11.5px;" data-action="pay-scan-qr">${icon('scan', 13)} ${s.cameraActive ? 'Stop Cam' : 'Scan QR'}</button>
+        </div>
+        ${s.cameraActive ? `<div class="camera-preview-wrap"><video id="qr-scan-video" class="camera-video" playsinline muted autoplay></video></div>` : ''}
+        ${s.cameraMsg ? `<div class="muted" style="font-size:11.5px;line-height:1.35;">${esc(s.cameraMsg)}</div>` : ''}
+        <div class="field">
+          <label class="field-label" for="payee-qr-input">Paste Merchant QR (upi://pay?…) or UPI ID</label>
+          <input id="payee-qr-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="upi://pay?pa=shop@okaxis&pn=Shop&mc=5812…" value="${esc(s.draftQr)}" autocomplete="off">
+        </div>
+        <div class="grid-2">
+          <input id="payee-name-input" type="text" class="input" style="min-height:38px;font-size:13px;" placeholder="Shop name" value="${esc(s.draftName)}" required>
+          <input id="payee-pa-input" type="text" class="input" style="min-height:38px;font-size:13px;" placeholder="UPI ID (optional)" value="${esc(s.draftPa)}" autocomplete="off">
+        </div>
+        <div class="grid-2">
+          <select id="payee-bucket-input" class="select" style="min-height:38px;font-size:12.5px;">
+            ${BUCKETS.map((b) => `<option value="${esc(b.id)}"${s.draftBucket === b.id ? ' selected' : ''}>${esc(b.shortName)}</option>`).join('')}
+          </select>
+          <input id="payee-tags-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="#tags (comma sep)" value="${esc(s.draftTags)}" autocomplete="off">
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">${s.editPayeeId ? 'Update Regular' : 'Save Regular'}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="pay-close-form">Cancel</button>
+        </div>
+      </form>
+    `
+    : '';
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+      <h2 id="sheet-title" class="sheet-title">Pay &amp; IITD Regulars</h2>
+      <button type="button" class="sheet-header-btn primary" data-action="pay-open-add">+ Add</button>
+    </div>
+    <div class="sheet-body">
+      <div class="field">
+        <div class="row-between">
+          <span class="field-label">Saved IITD Regulars</span>
+          ${!hasBarcodeDetector && !s.formOpen ? `<span class="muted" style="font-size:10.5px;">Tap edit to paste QR</span>` : ''}
+        </div>
+        <div class="payee-list">${listHtml}</div>
+        ${formHtml}
+      </div>
+
+      <div class="field">
+        <span class="field-label">Amount &amp; Note</span>
+        <div class="amount-stepper">
+          <button type="button" class="stepper-btn" data-action="pay-step" data-delta="20">+20</button>
+          <div class="amount-input-wrap">
+            <span class="amount-input-cur">₹</span>
+            <input id="pay-amount-input" type="number" inputmode="numeric" min="0" step="1" class="amount-input" placeholder="0" value="${esc(s.amount)}" style="${amountInputStyle(s.amount)}">
+          </div>
+          <button type="button" class="stepper-btn" data-action="pay-step" data-delta="50">+50</button>
+        </div>
+        <input id="pay-note-input" type="text" class="input mt-8" style="min-height:40px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="field-label">Launch Payment App</span>
+        <div class="pay-cta-grid">
+          <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
+          <button type="button" class="btn btn-secondary" style="${s.preferredApp === 'gpay' ? 'border-color:var(--ink);' : ''}" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
+        </div>
+        ${selected && selected.pa ? `<button type="button" class="btn btn-secondary btn-sm btn-block mt-8" data-action="pay-copy-pa" data-pa="${esc(selected.pa)}">${icon('copy', 14)} Copy UPI ID (${esc(selected.pa)})</button>` : ''}
+      </div>
+
+      <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
+    </div>
+  `;
 }
 
 function renderUpiSheet() {
@@ -1645,6 +1837,11 @@ function renderSheet() {
     return;
   }
 
+  if (ui.sheet.type === 'pay') {
+    renderPaySheet();
+    return;
+  }
+
   if (ui.sheet.type === 'upi') {
     renderUpiSheet();
     return;
@@ -1795,13 +1992,20 @@ function syncKeypadTrayLive() {
       : (BUCKET_MAP[section.bucketId]?.shortName || ''));
   box.className = 'kp-tray';
   box.innerHTML = `
-    <div style="min-width:0;">
-      <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
-      <div class="kp-tray-meta" id="kp-tray-meta">${esc(metaText)}</div>
+    <div class="kp-tray-top">
+      <div style="min-width:0;">
+        <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
+        <div class="kp-tray-meta" id="kp-tray-meta">${esc(metaText)}</div>
+      </div>
+      <div class="kp-tray-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
+        <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+      </div>
     </div>
-    <div class="kp-tray-actions">
-      <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
-      <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+    <div class="kp-pay-row">
+      <span class="muted" style="font-size:11px;font-weight:600;margin-right:auto;">Or pay via:</span>
+      <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="phonepe">${icon('send', 12)} PhonePe</button>
+      <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="gpay">${icon('wallet', 12)} GPay</button>
     </div>
   `;
 }
@@ -1959,6 +2163,7 @@ function applyParentsCoverProteinToggle() {
 document.addEventListener('click', async (e) => {
   const tabBtn = e.target.closest('.tab-btn[data-tab]');
   if (tabBtn) {
+    stopScanCamera();
     ui.tab = tabBtn.dataset.tab;
     render();
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -2059,6 +2264,220 @@ document.addEventListener('click', async (e) => {
     case 'open-cloud-sheet':
       openUpiSheet('', 'cloud');
       break;
+
+    case 'open-pay-sheet':
+      openPaySheet(actionEl.dataset.app || null);
+      break;
+
+    case 'pending-confirm': {
+      const prev = cloneState(state);
+      const { state: nextState, tx } = confirmPendingPayment(state);
+      commitState(nextState);
+      render();
+      scheduleCloudPush();
+      showToast(tx ? `Confirmed ${tx.note} · ${formatINR(tx.amount)}` : 'Confirmed payment', () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'pending-dismiss':
+      commitState(cancelPendingPayment(state));
+      render();
+      showToast('Pending payment dismissed');
+      break;
+
+    // --- Pay & Regulars Half-Sheet ---
+    case 'pay-select-payee': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const payee = (state.savedPayees || []).find((p) => p.id === actionEl.dataset.id);
+      if (!payee) return;
+      ui.sheet.selectedPayeeId = payee.id;
+      ui.sheet.bucketId = payee.bucketId;
+      ui.sheet.tags = [...(payee.tags || [])];
+      if (!ui.sheet.note || (state.savedPayees || []).some((p) => p.name === ui.sheet.note)) {
+        ui.sheet.note = payee.name;
+      }
+      renderSheet();
+      break;
+    }
+
+    case 'pay-open-add': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.formOpen = true;
+      ui.sheet.editPayeeId = null;
+      ui.sheet.draftQr = '';
+      ui.sheet.draftName = '';
+      ui.sheet.draftPa = '';
+      ui.sheet.draftPn = '';
+      ui.sheet.draftBucket = ui.sheet.bucketId || 'campus';
+      ui.sheet.draftTags = '';
+      ui.sheet.draftRawParams = {};
+      ui.sheet.cameraMsg = '';
+      renderSheet();
+      break;
+    }
+
+    case 'pay-edit-payee': {
+      e.stopPropagation();
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const payee = (state.savedPayees || []).find((p) => p.id === actionEl.dataset.id);
+      if (!payee) return;
+      ui.sheet.formOpen = true;
+      ui.sheet.editPayeeId = payee.id;
+      ui.sheet.draftQr = '';
+      ui.sheet.draftName = payee.name;
+      ui.sheet.draftPa = payee.pa || '';
+      ui.sheet.draftPn = payee.pn || payee.name;
+      ui.sheet.draftBucket = payee.bucketId || 'campus';
+      ui.sheet.draftTags = (payee.tags || []).join(', ');
+      ui.sheet.draftRawParams = { ...(payee.rawParams || {}) };
+      ui.sheet.cameraMsg = '';
+      renderSheet();
+      break;
+    }
+
+    case 'pay-delete-payee': {
+      e.stopPropagation();
+      const prev = cloneState(state);
+      commitState(deleteSavedPayee(state, actionEl.dataset.id));
+      if (ui.sheet?.type === 'pay' && ui.sheet.selectedPayeeId === actionEl.dataset.id) {
+        ui.sheet.selectedPayeeId = state.savedPayees[0]?.id || null;
+      }
+      renderSheet();
+      showToast('Regular removed', () => {
+        commitState(prev);
+        if (ui.sheet?.type === 'pay') renderSheet();
+        render();
+      });
+      break;
+    }
+
+    case 'pay-close-form':
+      stopScanCamera();
+      if (ui.sheet?.type === 'pay') {
+        ui.sheet.formOpen = false;
+        ui.sheet.cameraActive = false;
+        renderSheet();
+      }
+      break;
+
+    case 'pay-scan-qr': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      if (ui.sheet.cameraActive) {
+        stopScanCamera();
+        ui.sheet.cameraActive = false;
+        renderSheet();
+        return;
+      }
+      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+        ui.sheet.cameraMsg = "Paste the shop's upi://pay?... link or UPI ID above (iPhone Camera → copy QR text).";
+        renderSheet();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        scanStream = stream;
+        ui.sheet.cameraActive = true;
+        ui.sheet.cameraMsg = 'Point camera at shop UPI QR…';
+        renderSheet();
+        const video = document.getElementById('qr-scan-video');
+        if (video) {
+          video.srcObject = stream;
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          scanLoopTimer = setInterval(async () => {
+            if (!video || !scanStream || !ui.sheet || ui.sheet.type !== 'pay') {
+              stopScanCamera();
+              return;
+            }
+            try {
+              const codes = await detector.detect(video);
+              if (codes && codes.length && codes[0].rawValue) {
+                const parsed = parseUpiQRString(codes[0].rawValue);
+                if (parsed) {
+                  stopScanCamera();
+                  ui.sheet.cameraActive = false;
+                  ui.sheet.draftQr = codes[0].rawValue;
+                  ui.sheet.draftPa = parsed.pa;
+                  ui.sheet.draftPn = parsed.pn || '';
+                  if (!ui.sheet.draftName && parsed.pn) ui.sheet.draftName = parsed.pn;
+                  ui.sheet.draftRawParams = parsed.rawParams || {};
+                  ui.sheet.cameraMsg = `QR captured: ${parsed.pa}`;
+                  renderSheet();
+                }
+              }
+            } catch {}
+          }, 450);
+        }
+      } catch {
+        stopScanCamera();
+        ui.sheet.cameraActive = false;
+        ui.sheet.cameraMsg = "Camera unavailable — paste the shop's upi://pay?... link or UPI ID above.";
+        renderSheet();
+      }
+      break;
+    }
+
+    case 'pay-step': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const delta = Number(actionEl.dataset.delta) || 0;
+      const nextAmt = Math.max(0, Math.round(Number(ui.sheet.amount) || 0) + delta);
+      ui.sheet.amount = nextAmt > 0 ? nextAmt : '';
+      const inp = document.getElementById('pay-amount-input');
+      if (inp) {
+        inp.value = ui.sheet.amount;
+        syncAmountInputWidth(inp, ui.sheet.amount);
+      }
+      const suf = nextAmt > 0 ? ` ${formatINR(nextAmt)}` : '';
+      const pBtn = document.getElementById('pay-btn-phonepe');
+      const gBtn = document.getElementById('pay-btn-gpay');
+      if (pBtn) pBtn.textContent = `Pay${suf} · PhonePe`;
+      if (gBtn) gBtn.textContent = `Pay${suf} · GPay`;
+      break;
+    }
+
+    case 'pay-copy-pa':
+      copyToClipboard(actionEl.dataset.pa || '', 'Copied UPI ID — paste in PhonePe/GPay if NPCI blocks unsigned link');
+      break;
+
+    case 'pay-launch': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const appKey = actionEl.dataset.app === 'gpay' ? 'gpay' : 'phonepe';
+      const appLabel = appKey === 'gpay' ? 'GPay' : 'PhonePe';
+      const payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
+      const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
+      const pa = payee?.pa || '';
+      const pn = payee?.pn || payee?.name || '';
+      const note = String(ui.sheet.note || payee?.name || 'UPI Payment').trim();
+
+      // Save pendingPayment FIRST so the return banner survives iOS app switching!
+      if (amount > 0) {
+        commitState(setPendingPayment(state, {
+          amount,
+          payeeName: payee?.name || note,
+          pa,
+          bucketId: payee?.bucketId || ui.sheet.bucketId || 'campus',
+          note,
+          tags: payee?.tags?.length ? [...payee.tags] : [...(ui.sheet.tags || [])],
+          app: appLabel,
+        }));
+      }
+
+      const url = buildUpiPaymentURL({
+        app: appKey,
+        pa,
+        pn,
+        amount,
+        note,
+        rawParams: payee?.rawParams || {},
+      });
+
+      closeSheet();
+      render();
+      window.location.href = url;
+      break;
+    }
 
     case 'start-fresh': {
       const prev = cloneState(state);
@@ -2768,6 +3187,38 @@ document.addEventListener('submit', (e) => {
     ui.subFormOpen = false;
     render();
     showToast(`Added ${name} subscription`);
+  } else if (e.target.id === 'payee-form' && ui.sheet?.type === 'pay') {
+    e.preventDefault();
+    stopScanCamera();
+    const name = (document.getElementById('payee-name-input')?.value || ui.sheet.draftName || '').trim();
+    const rawPa = (document.getElementById('payee-pa-input')?.value || ui.sheet.draftPa || '').trim();
+    const bucketId = document.getElementById('payee-bucket-input')?.value || ui.sheet.draftBucket || 'campus';
+    const rawTags = document.getElementById('payee-tags-input')?.value || ui.sheet.draftTags || '';
+    if (!name) return;
+    const tags = rawTags.split(/[\s,]+/).map((t) => normalizeTag(t)).filter(Boolean);
+    const updated = upsertSavedPayee(state, {
+      id: ui.sheet.editPayeeId || makeId('payee'),
+      name,
+      pa: rawPa,
+      pn: ui.sheet.draftPn || name,
+      bucketId,
+      tags,
+      rawParams: ui.sheet.draftRawParams || {},
+    });
+    commitState(updated);
+    const saved = (state.savedPayees || []).find((p) => p.name === name && p.pa === rawPa) || state.savedPayees[0];
+    if (saved) {
+      ui.sheet.selectedPayeeId = saved.id;
+      ui.sheet.bucketId = saved.bucketId;
+      ui.sheet.tags = [...(saved.tags || [])];
+      ui.sheet.note = saved.name;
+    }
+    ui.sheet.formOpen = false;
+    ui.sheet.cameraActive = false;
+    ui.sheet.editPayeeId = null;
+    renderSheet();
+    render();
+    showToast(`Saved ${name}`);
   }
 });
 
@@ -2816,6 +3267,46 @@ document.addEventListener('input', (e) => {
     return;
   }
   if (!ui.sheet) return;
+  if (ui.sheet.type === 'pay') {
+    if (id === 'pay-amount-input') {
+      ui.sheet.amount = e.target.value;
+      syncAmountInputWidth(e.target, e.target.value);
+      const n = Math.max(0, Math.round(Number(e.target.value) || 0));
+      const suf = n > 0 ? ` ${formatINR(n)}` : '';
+      const pBtn = document.getElementById('pay-btn-phonepe');
+      const gBtn = document.getElementById('pay-btn-gpay');
+      if (pBtn) pBtn.textContent = `Pay${suf} · PhonePe`;
+      if (gBtn) gBtn.textContent = `Pay${suf} · GPay`;
+    } else if (id === 'pay-note-input') {
+      ui.sheet.note = e.target.value;
+    } else if (id === 'payee-qr-input') {
+      ui.sheet.draftQr = e.target.value;
+      const parsed = parseUpiQRString(e.target.value);
+      if (parsed) {
+        ui.sheet.draftPa = parsed.pa;
+        ui.sheet.draftPn = parsed.pn || '';
+        ui.sheet.draftRawParams = parsed.rawParams || {};
+        if (!ui.sheet.draftName && parsed.pn) {
+          ui.sheet.draftName = parsed.pn;
+          const nameEl = document.getElementById('payee-name-input');
+          if (nameEl) nameEl.value = parsed.pn;
+        }
+        const paEl = document.getElementById('payee-pa-input');
+        if (paEl) paEl.value = parsed.pa;
+        ui.sheet.cameraMsg = parsed.isMerchantLikely ? 'Verified merchant QR parsed (mc/sign kept).' : `Parsed UPI ID: ${parsed.pa}`;
+      }
+    } else if (id === 'payee-name-input') {
+      ui.sheet.draftName = e.target.value;
+    } else if (id === 'payee-pa-input') {
+      if (ui.sheet.draftPa !== e.target.value) ui.sheet.draftRawParams = {};
+      ui.sheet.draftPa = e.target.value;
+    } else if (id === 'payee-bucket-input') {
+      ui.sheet.draftBucket = e.target.value;
+    } else if (id === 'payee-tags-input') {
+      ui.sheet.draftTags = e.target.value;
+    }
+    return;
+  }
   if (ui.sheet.type === 'upi') {
     if (id === 'upi-raw-input') ui.sheet.rawText = e.target.value;
     else if (id === 'sync-token-input') ui.sheet.tokenDraft = e.target.value;
