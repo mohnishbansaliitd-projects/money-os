@@ -179,7 +179,7 @@ function barColorForBucket(bucketId) {
 
 function progressTone(pct, over) {
   if (over || pct > 100) return 'is-terracotta';
-  if (pct > 80) return 'is-amber';
+  if (pct >= 75) return 'is-amber';
   return 'is-sage';
 }
 
@@ -246,6 +246,7 @@ const ui = {
   search: '',
   filterBucket: 'all',
   filterTag: null,
+  triageIndex: 0,
   triageDrafts: {}, // txId -> { bucketId, note, tagText }
   customAllowanceOpen: false,
   customAllowanceDraft: '',
@@ -344,7 +345,7 @@ function triggerPadShake() {
 
 function renderPrivacyButton() {
   const on = Boolean(state.privacyMode);
-  return `<button type="button" class="privacy-toggle${on ? ' active' : ''}" data-action="toggle-privacy" aria-pressed="${on}" aria-label="${on ? 'Show amounts' : 'Hide amounts'}">${icon(on ? 'eye-off' : 'eye', 17)}</button>`;
+  return `<button type="button" class="icon-btn-44 privacy-toggle${on ? ' active' : ''}" data-action="toggle-privacy" aria-pressed="${on}" aria-label="${on ? 'Show amounts' : 'Hide amounts'}">${icon(on ? 'eye-off' : 'eye', 18)}</button>`;
 }
 
 function applyTheme(theme) {
@@ -467,11 +468,21 @@ function syncDock() {
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
+  if (fabAdd) {
+    if (ui.tab === 'today') {
+      fabAdd.innerHTML = icon('scan', 22);
+      fabAdd.setAttribute('aria-label', 'Scan and pay via UPI');
+    } else {
+      fabAdd.innerHTML = icon('plus', 24);
+      fabAdd.setAttribute('aria-label', 'Quick log expense');
+    }
+  }
 }
 
 function renderHeader(title, subtitleHtml = '') {
   const configured = isSyncConfigured(syncCfg);
   const dotCls = configured ? syncDotClass() : 'is-local';
+  const shortMonth = formatMonthLabel(state.activeMonth).replace(/\s+\d{4}$/, '');
   return `
     <header class="topbar">
       <div class="topbar-left">
@@ -479,15 +490,14 @@ function renderHeader(title, subtitleHtml = '') {
         ${subtitleHtml ? `<div class="topbar-sub">${subtitleHtml}</div>` : ''}
       </div>
       <div class="topbar-actions">
-        <div class="month-switcher" role="group" aria-label="Switch month">
-          <button type="button" class="icon-btn" data-action="prev-month" aria-label="Previous month">${icon('chevron-left', 14)}</button>
-          <span class="month-label num">${esc(formatMonthLabel(state.activeMonth))}</span>
-          <button type="button" class="icon-btn" data-action="next-month" aria-label="Next month">${icon('chevron-right', 14)}</button>
-        </div>
-        <button type="button" class="topbar-sync-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
-          <span class="sync-dot ${dotCls}"></span><span>UPI</span>
+        <button type="button" class="month-picker-btn" data-action="open-month-sheet" aria-label="Select month">
+          <span>${esc(shortMonth)}</span>${icon('chevron-down', 14)}
         </button>
-        <button type="button" class="allowance-badge privacy-val" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
+        ${renderPrivacyButton()}
+        <button type="button" class="icon-btn-44" data-action="open-settings-sheet" aria-label="Settings and offline sync">
+          ${icon('sliders', 18)}
+          <span class="sync-dot ${dotCls}" aria-hidden="true"></span>
+        </button>
       </div>
     </header>
   `;
@@ -506,21 +516,15 @@ function renderZenTopbar() {
   const dotCls = configured ? syncDotClass() : 'is-local';
   return `
     <header class="zen-topbar">
-      <div class="row" style="gap:2px;min-width:0;">
-        <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="prev-month" aria-label="Previous month">${icon('chevron-left', 15)}</button>
-        <button type="button" class="zen-month-btn" data-action="next-month" aria-label="Switch month">${esc(formatMonthLabel(state.activeMonth))}</button>
-        <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="next-month" aria-label="Next month">${icon('chevron-right', 15)}</button>
-      </div>
+      <button type="button" class="month-picker-btn" data-action="open-month-sheet" aria-label="Select month">
+        <span>${esc(formatMonthLabel(state.activeMonth))}</span>${icon('chevron-down', 15)}
+      </button>
       <div class="zen-top-actions">
-        <button type="button" class="zen-icon-btn" data-action="open-scan-pay" aria-label="Scan QR to pay">
-          ${icon('scan', 17)}
-        </button>
         ${renderPrivacyButton()}
-        <button type="button" class="zen-icon-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
-          ${icon('refresh', 17)}
-          <span class="sync-dot ${dotCls}"></span>
+        <button type="button" class="icon-btn-44" data-action="open-settings-sheet" aria-label="Settings and offline sync">
+          ${icon('sliders', 18)}
+          <span class="sync-dot ${dotCls}" aria-hidden="true"></span>
         </button>
-        <button type="button" class="zen-icon-btn privacy-val" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
       </div>
     </header>
   `;
@@ -593,10 +597,10 @@ function renderKeypadCard(metrics) {
     <div class="zen-more-drawer${ui.zenMoreOpen ? ' open' : ''}">
       ${yuluStrip}
       ${itemsHtml}
-      <div class="kp-custom-row" style="margin-top:0;">
-        <div class="kp-amt-wrap">
-          <span>₹</span>
-          <input id="kp-custom-amt" type="number" inputmode="numeric" min="0" max="50000" step="1" class="kp-amt-input" placeholder="0" value="${amt > 0 ? esc(amt) : ''}" aria-label="Custom keypad amount">
+      <div class="stack-sm" style="gap:6px;">
+        <div class="kp-slider-head">
+          <span>Quick slider</span>
+          <span class="kp-slider-val privacy-val" id="kp-slider-val">${esc(formatINR(sliderVal))}</span>
         </div>
         <input id="kp-amt-slider" type="range" min="0" max="1500" step="10" class="kp-slider" value="${esc(sliderVal)}" aria-label="Slide to pick amount">
       </div>
@@ -645,9 +649,14 @@ function renderKeypadCard(metrics) {
 }
 
 function renderMiniLogCard(metrics) {
-  const unsortedCount = (metrics.unsortedTxs || []).length;
+  const unsortedList = metrics.unsortedTxs || [];
+  const unsortedCount = unsortedList.length;
   const todayList = (metrics.todayTxs || []).slice(0, 3);
+  const todayUnsortedCount = (metrics.todayTxs || []).filter((t) => t.unsorted).length;
   const todaySum = (metrics.todayTxs || []).reduce((s, t) => s + getNetAmount(t), 0);
+  const unsortedLabel = todayUnsortedCount > 0
+    ? `${todayUnsortedCount} Unsorted today · ${unsortedCount} total`
+    : `${unsortedCount} Unsorted`;
 
   const rowsHtml = todayList.length
     ? todayList.map((tx) => {
@@ -672,7 +681,7 @@ function renderMiniLogCard(metrics) {
       <div class="zen-strip-head">
         <span class="num">Today · <span class="privacy-val">${esc(formatINR(todaySum))}</span></span>
         ${unsortedCount > 0
-          ? `<button type="button" class="amber row" style="gap:3px;font-size:11px;font-weight:650;text-transform:none;letter-spacing:0;" data-action="goto-triage">${unsortedCount} Unsorted ${icon('arrow-right', 12)}</button>`
+          ? `<button type="button" class="amber row" style="gap:3px;font-size:11px;font-weight:650;text-transform:none;letter-spacing:0;" data-action="goto-triage">${esc(unsortedLabel)} ${icon('arrow-right', 12)}</button>`
           : `<button type="button" class="muted row" style="gap:3px;font-size:11px;font-weight:600;text-transform:none;letter-spacing:0;" data-action="goto-log">Full Log ${icon('arrow-right', 12)}</button>`}
       </div>
       <div>${rowsHtml}</div>
@@ -701,8 +710,8 @@ function renderToday(metrics) {
       : 'sage';
   const weeklyLabel = weekly.status === 'over' ? 'Over pace' : weekly.status === 'watch' ? 'Watch pace' : 'On pace';
   const weeklySub = weekly.remaining >= 0
-    ? `${formatINR(weekly.remaining)} buffer left this week`
-    : `${formatINR(Math.abs(weekly.remaining))} over weekly pace`;
+    ? `<span class="privacy-val">${esc(formatINR(weekly.remaining))}</span> buffer left this week`
+    : `<span class="privacy-val">${esc(formatINR(Math.abs(weekly.remaining)))}</span> over weekly pace`;
 
   const rfRows = RING_FENCE_IDS.map((id) => {
     const bucket = BUCKET_MAP[id];
@@ -723,7 +732,7 @@ function renderToday(metrics) {
           <span class="check-title">${esc(bucket.shortName)}</span>
           <span class="check-sub">${esc(subText)}</span>
         </span>
-        <span class="check-amount">${isProteinParents ? '₹0 (Parents)' : esc(formatINR(cap))}</span>
+        <span class="check-amount privacy-val">${isProteinParents ? '₹0 (Parents)' : esc(formatINR(cap))}</span>
       </button>
     `;
   }).join('');
@@ -733,7 +742,7 @@ function renderToday(metrics) {
   const party = metrics.partyPot;
   const partyTone = progressTone(party.pct, party.over);
   const nightsText = party.remaining < 0
-    ? `${formatINR(Math.abs(party.remaining))} over pot`
+    ? `<span class="privacy-val">${esc(formatINR(Math.abs(party.remaining)))}</span> over pot`
     : `~${party.nightsLeft} Delhi ${party.nightsLeft === 1 ? 'night' : 'nights'} left`;
 
   const pending = state.pendingPayment;
@@ -836,8 +845,8 @@ function renderToday(metrics) {
               <span class="status-pill ${weeklyTone}">${esc(weeklyLabel)}</span>
             </div>
             <div class="row-between mb-8">
-              <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(weekly.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(weekly.target))}</span></span>
-              <span class="muted" style="font-size:11.5px;">${esc(weeklySub)}</span>
+              <span class="num" style="font-size:13px;font-weight:650;"><span class="privacy-val">${esc(formatINR(weekly.spent))}</span> <span class="muted" style="font-weight:500;">/ <span class="privacy-val">${esc(formatINR(weekly.target))}</span></span></span>
+              <span class="muted" style="font-size:11.5px;">${weeklySub}</span>
             </div>
             <div class="progress-track thin">
               <div class="progress-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></div>
@@ -849,7 +858,7 @@ function renderToday(metrics) {
           <div>
             <div class="row-between mb-8">
               <span style="font-size:13px;font-weight:600;">1st-of-Month Ring-Fence</span>
-              <span class="muted num" style="font-size:11.5px;">${esc(formatINR(metrics.ringFenceTotal))} · ${rfCount}/3</span>
+              <span class="muted num" style="font-size:11.5px;"><span class="privacy-val">${esc(formatINR(metrics.ringFenceTotal))}</span> · ${rfCount}/3</span>
             </div>
             <div class="progress-track thin mb-8">
               <div class="progress-fill is-sage" style="width:${rfPct}%;"></div>
@@ -862,11 +871,11 @@ function renderToday(metrics) {
           <div>
             <div class="row-between mb-8">
               <span style="font-size:13px;font-weight:600;">Party-Night Pot</span>
-              <span class="status-pill ${party.over ? 'is-terracotta' : 'is-neutral'} num">${esc(nightsText)}</span>
+              <span class="status-pill ${party.over ? 'is-terracotta' : 'is-neutral'} num">${nightsText}</span>
             </div>
             <div class="row-between mb-8">
-              <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(Math.max(0, party.remaining)))} left</span>
-              <span class="muted num" style="font-size:11.5px;">${esc(formatINR(party.spent))} / ${esc(formatINR(party.cap))}</span>
+              <span class="num" style="font-size:13px;font-weight:650;"><span class="privacy-val">${esc(formatINR(Math.max(0, party.remaining)))}</span> left</span>
+              <span class="muted num" style="font-size:11.5px;"><span class="privacy-val">${esc(formatINR(party.spent))}</span> / <span class="privacy-val">${esc(formatINR(party.cap))}</span></span>
             </div>
             <div class="progress-track thin">
               <div class="progress-fill ${partyTone}" style="width:${clampPct(party.pct)}%;"></div>
@@ -896,18 +905,18 @@ function computeDynamicInsight(metrics) {
 
   if (swiggy && swiggy.spent >= 250) {
     const monthly = Math.round(swiggy.spent * 0.5);
-    return `Cutting half your <strong>${esc(swiggy.tag)}</strong> orders frees <strong>${formatINR(monthly)}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
+    return `Cutting half your <strong>${esc(swiggy.tag)}</strong> orders frees <strong class="privacy-val">${esc(formatINR(monthly))}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
   }
   if (nm && nm.count >= 2) {
     const saved = 100 * 4;
-    return `Trimming ₹100/wk on <strong>#night-mess</strong> saves <strong>${formatINR(saved)}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
+    return `Trimming <span class="privacy-val">₹100/wk</span> on <strong>#night-mess</strong> saves <strong class="privacy-val">${esc(formatINR(saved))}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
   }
   if (metrics.weeklyCampus.over) {
     const over = metrics.weeklyCampus.spent - metrics.weeklyCampus.target;
-    return `Campus spend is <strong>${formatINR(over)}</strong> over weekly target. Swapping SDA coffee (₹80) for Nescafe (₹20) saves ₹60 a cup.`;
+    return `Campus spend is <strong class="privacy-val">${esc(formatINR(over))}</strong> over weekly target. Swapping SDA coffee (₹80) for Nescafe (₹20) saves ₹60 a cup.`;
   }
   if (topTag) {
-    return `Top tag this month is <strong>${esc(topTag.tag)}</strong> at <strong>${formatINR(topTag.spent)}</strong> (${topTag.count}×). Tap it above to review entries.`;
+    return `Top tag this month is <strong>${esc(topTag.tag)}</strong> at <strong class="privacy-val">${esc(formatINR(topTag.spent))}</strong> (${topTag.count}×). Tap it above to review entries.`;
   }
   return `Use the Quick-Log Keypad or Sync UPI to unlock live pace alerts and tag leak insights.`;
 }
@@ -1001,7 +1010,7 @@ function renderInsights(metrics) {
             <div class="card-title">Monthly Money Flow</div>
             <div class="muted" style="font-size:12px;">Where your allowance flows this month</div>
           </div>
-          ${renderPrivacyButton()}
+          <span class="eyebrow num privacy-val">${esc(formatINR(sankey.totalInflow))}</span>
         </div>
         ${renderCashFlowSankey(sankey, ui.activeSankeyNode, Boolean(state.privacyMode))}
         <div class="sankey-detail">${sankeyDetailHtml}</div>
@@ -1030,7 +1039,7 @@ function renderInsights(metrics) {
             <div class="card-title">Category Breakdown</div>
             <div class="muted" style="font-size:12px;">10 IITD buckets · tap to filter Log</div>
           </div>
-          <span class="eyebrow num privacy-val">${esc(formatINR(metrics.totalCap))}</span>
+          <span class="eyebrow num privacy-val">${esc(formatINR(metrics.totalSpent))} spent</span>
         </div>
         ${renderStackedCategoryBar(bucketStatsForBar)}
         ${catLegendHtml ? `<div class="cat-legend">${catLegendHtml}</div>` : ''}
@@ -1051,7 +1060,7 @@ function renderInsights(metrics) {
       </div>
 
       <div class="callout">
-        <span class="callout-icon">${icon('sparkles', 18)}</span>
+        <span class="callout-icon">${icon('trending', 17)}</span>
         <div>${computeDynamicInsight(metrics)}</div>
       </div>
     </section>
@@ -1067,7 +1076,7 @@ function renderGoals(metrics) {
   const rolloverItems = DISCRETIONARY_IDS.map((id) => `
     <div class="rollover-item">
       <span class="muted">${esc(ROLLOVER_LABELS[id] || BUCKET_MAP[id].shortName)}</span>
-      <span class="num" style="font-weight:650;">${esc(formatINR(rb[id] || 0))}</span>
+      <span class="num privacy-val" style="font-weight:650;">${esc(formatINR(rb[id] || 0))}</span>
     </div>
   `).join('');
 
@@ -1079,7 +1088,7 @@ function renderGoals(metrics) {
         ${state.rolloverHistory.slice(0, 5).map((h) => `
           <div class="rollover-hist-row">
             <span><strong>${esc(formatMonthLabel(h.month))}</strong> <span class="muted">· ${esc(h.date)}</span></span>
-            <span class="sage num" style="font-weight:650;">+${esc(formatINR(h.amount))}</span>
+            <span class="sage num privacy-val" style="font-weight:650;">+${esc(formatINR(h.amount))}</span>
           </div>
         `).join('')}
       </div>
@@ -1095,7 +1104,7 @@ function renderGoals(metrics) {
             <div class="row-between">
               <div style="min-width:0;">
                 <div style="font-size:14px;font-weight:650;letter-spacing:-0.015em;${item.bought ? 'text-decoration:line-through;color:var(--muted);' : ''}">${esc(item.name)}</div>
-                <div class="muted num" style="font-size:12px;margin-top:2px;">${esc(formatINR(item.allocated))} of ${esc(formatINR(item.target))}</div>
+                <div class="muted num privacy-val" style="font-size:12px;margin-top:2px;">${esc(formatINR(item.allocated))} of ${esc(formatINR(item.target))}</div>
               </div>
               <span class="status-pill ${item.bought ? 'is-sage' : pct >= 100 ? 'is-sage' : 'is-neutral'} num">${item.bought ? 'Bought' : `${clampPct(pct)}%`}</span>
             </div>
@@ -1103,7 +1112,11 @@ function renderGoals(metrics) {
               <div class="progress-fill ${item.bought || pct >= 100 ? 'is-sage' : 'is-ink'}" style="width:${clampPct(pct)}%;"></div>
             </div>
             <div class="wishlist-actions">
-              ${canFund ? `<button type="button" class="btn btn-secondary btn-sm" data-action="wl-fund" data-id="${esc(item.id)}">Fund +₹500</button>` : ''}
+              ${canFund ? (() => {
+                const fundChunk = Math.min(500, Math.max(0, item.target - item.allocated), state.wishlistPool > 0 ? state.wishlistPool : 500);
+                const poolNote = state.wishlistPool > 0 ? ` (from ${formatINR(state.wishlistPool)} pool)` : ' (pool ₹0)';
+                return `<button type="button" class="btn btn-secondary btn-sm" style="gap:0;white-space:nowrap;" data-action="wl-fund" data-id="${esc(item.id)}">Fund&nbsp;<span class="privacy-val">+${esc(formatINR(fundChunk))}</span><span class="muted privacy-val" style="font-weight:500;margin-left:4px;">${esc(poolNote.trim())}</span></button>`;
+              })() : ''}
               <button type="button" class="btn btn-ghost btn-sm" data-action="wl-toggle-bought" data-id="${esc(item.id)}">${item.bought ? 'Unmark' : 'Mark Bought'}</button>
               <button type="button" class="btn btn-ghost btn-sm terracotta" data-action="wl-delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.name)}">${icon('trash', 15)}</button>
             </div>
@@ -1116,18 +1129,15 @@ function renderGoals(metrics) {
   const parentRowsHtml = (state.parentAskItems || []).length
     ? state.parentAskItems.map((it) => `
         <div class="parent-row">
-          <div class="parent-info">
+          <button type="button" class="parent-info" data-action="pa-edit" data-id="${esc(it.id)}" aria-label="Edit ${esc(it.name)}">
             <span class="parent-title">${esc(it.name)}</span>
             <span class="parent-meta">
               <span class="parent-cat-pill">${esc(it.category)}</span>
-              <span>~${esc(formatINR(it.estCost))}</span>
+              <span class="privacy-val">~${esc(formatINR(it.estCost))}</span>
               ${it.note ? `<span>· ${esc(it.note)}</span>` : ''}
             </span>
-          </div>
-          <div class="row" style="gap:4px;flex-shrink:0;">
-            <button type="button" class="parent-status is-${esc(it.status)}" data-action="pa-cycle" data-id="${esc(it.id)}" aria-label="Cycle status for ${esc(it.name)}">${esc(PARENT_STATUS_LABELS[it.status] || it.status)}</button>
-            <button type="button" class="icon-btn" style="min-width:32px;min-height:32px;width:32px;height:32px;" data-action="pa-delete" data-id="${esc(it.id)}" aria-label="Delete ${esc(it.name)}">${icon('trash', 14)}</button>
-          </div>
+          </button>
+          <button type="button" class="parent-status is-${esc(it.status)}" data-action="pa-cycle" data-id="${esc(it.id)}" aria-label="Cycle status for ${esc(it.name)}">${esc(PARENT_STATUS_LABELS[it.status] || it.status)}</button>
         </div>
       `).join('')
     : `<div class="empty-state">No items yet — list bulk protein, body wash, or textbooks to ask separately.</div>`;
@@ -1142,7 +1152,7 @@ function renderGoals(metrics) {
               <span class="sub-title">${esc(sub.name)}</span>
               <span class="sub-day">Bills day ${esc(sub.billingDay)}</span>
             </div>
-            <span class="sub-amount">${esc(formatINR(sub.amount))}</span>
+            <span class="sub-amount privacy-val">${esc(formatINR(sub.amount))}</span>
             <div class="sub-actions">
               ${logged
                 ? `<span class="status-pill is-sage">Logged</span>`
@@ -1174,7 +1184,7 @@ function renderGoals(metrics) {
         <div class="card-header" style="margin-bottom:8px;">
           <div>
             <span class="eyebrow">Month-End Rollover</span>
-            <div class="hero-number" style="margin-top:4px;">
+            <div class="hero-number privacy-val" style="margin-top:4px;">
               <span class="hero-cur" style="font-size:20px;">₹</span>
               <span class="hero-int" style="font-size:34px;">${esc(Math.round(metrics.rolloverEligible).toLocaleString('en-IN'))}</span>
             </div>
@@ -1184,7 +1194,7 @@ function renderGoals(metrics) {
         <div class="muted mb-12" style="font-size:12px;">Unspent across all 7 discretionary buckets for ${esc(formatMonthLabel(state.activeMonth))}.</div>
         <div class="rollover-grid mb-12">${rolloverItems}</div>
         <button type="button" class="btn btn-primary btn-block" data-action="perform-rollover">
-          Roll ${esc(formatINR(metrics.rolloverEligible))} into Wishlist ${icon('arrow-right', 16)}
+          Roll <span class="privacy-val">${esc(formatINR(metrics.rolloverEligible))}</span> into Wishlist ${icon('arrow-right', 16)}
         </button>
         ${historyHtml}
       </div>
@@ -1193,7 +1203,7 @@ function renderGoals(metrics) {
         <div class="card-header" style="margin-bottom:10px;">
           <div>
             <span class="eyebrow">Wishlist Pool</span>
-            <div class="num" style="font-size:24px;font-weight:700;letter-spacing:-0.025em;margin-top:2px;">${esc(formatINR(state.wishlistPool))}</div>
+            <div class="num privacy-val" style="font-size:24px;font-weight:700;letter-spacing:-0.025em;margin-top:2px;">${esc(formatINR(state.wishlistPool))}</div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" data-action="open-new-wishlist">${icon('plus', 15)} Add Item</button>
         </div>
@@ -1206,7 +1216,7 @@ function renderGoals(metrics) {
             <span class="bucket-icon">${icon('users', 17)}</span>
             <div>
               <div class="card-title">Ask Parents Separately</div>
-              <div class="muted num" style="font-size:12px;">Saves ~${esc(formatINR(metrics.parentAskSavingsTotal))} off allowance</div>
+              <div class="muted num" style="font-size:12px;">Saves ~<span class="privacy-val">${esc(formatINR(metrics.parentAskSavingsTotal))}</span> off allowance · tap row to edit</div>
             </div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" data-action="pa-toggle-form">${ui.parentFormOpen ? 'Close' : '+ Add'}</button>
@@ -1215,7 +1225,7 @@ function renderGoals(metrics) {
         <div class="parent-savings-banner mb-12">
           <div style="min-width:0;">
             <div style="font-size:13px;font-weight:650;">Parents cover Protein</div>
-            <div class="muted" style="font-size:11.5px;">Shifts ${esc(formatINR(proteinBase))} → 60% Wishlist / 40% Buffer</div>
+            <div class="muted" style="font-size:11.5px;">Shifts <span class="privacy-val">${esc(formatINR(proteinBase))}</span> → 60% Wishlist / 40% Buffer</div>
           </div>
           <button type="button" class="toggle-switch${metrics.parentsCoverProtein ? ' on' : ''}" data-action="toggle-parents-protein" role="switch" aria-checked="${metrics.parentsCoverProtein}" aria-label="Parents cover Protein">
             <span class="toggle-knob"></span>
@@ -1252,7 +1262,7 @@ function renderGoals(metrics) {
             <span class="bucket-icon">${icon('repeat', 17)}</span>
             <div>
               <div class="card-title">Subscriptions</div>
-              <div class="muted num" style="font-size:12px;">${esc(formatINR(metrics.subscriptionsMonthlyTotal))}/mo active recurring</div>
+              <div class="muted num" style="font-size:12px;"><span class="privacy-val">${esc(formatINR(metrics.subscriptionsMonthlyTotal))}</span>/mo active recurring</div>
             </div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" data-action="sub-toggle-form">${ui.subFormOpen ? 'Close' : '+ Add'}</button>
@@ -1286,7 +1296,7 @@ function renderGoals(metrics) {
         <div class="stack-sm mb-12">
           <div class="row-between">
             <span style="font-size:13px;font-weight:600;">Emergency Cushion</span>
-            <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(state.bufferBalance))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(state.bufferTarget))}</span></span>
+            <span class="num" style="font-size:13px;font-weight:650;"><span class="privacy-val">${esc(formatINR(state.bufferBalance))}</span> <span class="muted" style="font-weight:500;">/ <span class="privacy-val">${esc(formatINR(state.bufferTarget))}</span></span></span>
           </div>
           <div class="progress-track thin">
             <div class="progress-fill is-sage" style="width:${clampPct(bufPct)}%;"></div>
@@ -1303,9 +1313,9 @@ function renderGoals(metrics) {
         <div class="stack-sm">
           <div class="row-between">
             <span class="row" style="font-size:13px;font-weight:600;">${icon('trending', 15)} Nifty 50 Index SIP</span>
-            <span class="num" style="font-size:15px;font-weight:700;">${esc(formatINR(state.sipBalance))}</span>
+            <span class="num privacy-val" style="font-size:15px;font-weight:700;">${esc(formatINR(state.sipBalance))}</span>
           </div>
-          <div class="muted" style="font-size:12px;">Monthly goal: ${esc(formatINR(state.sipMonthlyTarget))} starter SIP</div>
+          <div class="muted" style="font-size:12px;">Monthly goal: <span class="privacy-val">${esc(formatINR(state.sipMonthlyTarget))}</span> starter SIP</div>
           <div class="row mt-8" style="flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-sip" data-delta="500">+₹500</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-sip" data-delta="1000">+₹1,000</button>
@@ -1339,28 +1349,23 @@ function renderTriageCard(metrics) {
   const list = metrics.unsortedTxs || [];
   if (!list.length) return '';
 
-  const itemsHtml = list.map((tx) => {
-    const draft = getTriageDraft(tx);
-    const pills = BUCKETS.map((b) => `
-      <button type="button" class="triage-b-pill${draft.bucketId === b.id ? ' active' : ''}" data-action="triage-bucket" data-id="${esc(tx.id)}" data-bucket="${esc(b.id)}">${esc(b.shortName)}</button>
-    `).join('');
-    return `
-      <div class="triage-item">
-        <div class="triage-top">
-          <div style="min-width:0;">
-            <strong style="font-size:13.5px;">${esc(tx.note)}</strong>
-            <div class="muted num" style="font-size:11px;">${esc(tx.date)}</div>
-          </div>
-          <span class="num" style="font-size:15px;font-weight:700;">${esc(formatINR(tx.amount))}</span>
-        </div>
-        <div class="triage-buckets">${pills}</div>
-        <div class="triage-actions">
-          <input type="text" class="kp-tag-input" data-triage-tag="${esc(tx.id)}" placeholder="Add #tag or note (optional)" value="${esc(draft.tagText)}" autocomplete="off">
-          <button type="button" class="btn btn-primary btn-sm" data-action="triage-save" data-id="${esc(tx.id)}">${icon('check', 14)} Save</button>
-        </div>
+  const idx = Math.max(0, Math.min(list.length - 1, Number(ui.triageIndex) || 0));
+  ui.triageIndex = idx;
+  const tx = list[idx];
+  const draft = getTriageDraft(tx);
+  const pills = DISCRETIONARY_IDS.map((bId) => BUCKET_MAP[bId]).filter(Boolean).map((b) => `
+    <button type="button" class="triage-b-pill${draft.bucketId === b.id ? ' active' : ''}" data-action="triage-bucket" data-id="${esc(tx.id)}" data-bucket="${esc(b.id)}">${esc(b.shortName)}</button>
+  `).join('');
+
+  const stepperHtml = list.length > 1
+    ? `
+      <div class="triage-stepper">
+        <button type="button" class="triage-step-btn" data-action="triage-prev" aria-label="Previous unsorted item"${idx === 0 ? ' disabled' : ''}>${icon('chevron-left', 15)}</button>
+        <span class="status-pill is-amber num">${idx + 1} of ${list.length}</span>
+        <button type="button" class="triage-step-btn" data-action="triage-next" aria-label="Next unsorted item"${idx === list.length - 1 ? ' disabled' : ''}>${icon('chevron-right', 15)}</button>
       </div>
-    `;
-  }).join('');
+    `
+    : `<span class="status-pill is-amber num">1 left</span>`;
 
   return `
     <div class="triage-card" id="triage-card">
@@ -1369,12 +1374,25 @@ function renderTriageCard(metrics) {
           <span class="amber">${icon('inbox', 16)}</span>
           <div>
             <div class="card-title">Nightly Sort Queue</div>
-            <div class="muted" style="font-size:11.5px;">Tap a bucket to file random daily dumps</div>
+            <div class="muted" style="font-size:11.5px;">File 1 dump at a time into a spending bucket</div>
           </div>
         </div>
-        <span class="status-pill is-amber num">${list.length} left</span>
+        ${stepperHtml}
       </div>
-      <div class="stack-sm">${itemsHtml}</div>
+      <div class="triage-item">
+        <div class="triage-top">
+          <div style="min-width:0;">
+            <strong style="font-size:13.5px;">${esc(tx.note)}</strong>
+            <div class="muted num" style="font-size:11px;">${esc(tx.date)}</div>
+          </div>
+          <span class="num privacy-val" style="font-size:15px;font-weight:700;">${esc(formatINR(tx.amount))}</span>
+        </div>
+        <div class="triage-buckets">${pills}</div>
+        <div class="triage-actions">
+          <input type="text" class="kp-tag-input" data-triage-tag="${esc(tx.id)}" placeholder="Add #tag or note (optional)" value="${esc(draft.tagText)}" autocomplete="off">
+          <button type="button" class="btn btn-primary btn-sm" data-action="triage-save" data-id="${esc(tx.id)}">${icon('check', 14)} Save</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -1451,19 +1469,7 @@ function renderLedgerGroups(txs) {
 
 function renderLog(metrics) {
   const filtered = getFilteredTransactions(metrics.monthTxs);
-  const filteredTotal = filtered.reduce((s, t) => s + (Number(t.amount) || 0), 0);
-  const isCustomAllowance = state.allowance !== 15000 && state.allowance !== 20000;
-  const showCustom = ui.customAllowanceOpen || isCustomAllowance;
-  const previewCaps = getBucketCaps(state.allowance, { parentsCoverProtein: Boolean(state.parentsCoverProtein) });
-  const previewRF = getRingFenceTotal(previewCaps);
-  const configured = isSyncConfigured(syncCfg);
-  const syncLabel = !configured
-    ? 'Local-only'
-    : ui.syncStatus === 'synced'
-      ? `Synced · ${formatSyncTime(syncCfg?.lastSyncAt)}`
-      : ui.syncStatus === 'offline'
-        ? 'Offline (will sync)'
-        : 'Ready to sync';
+  const filteredTotal = filtered.reduce((s, t) => s + getNetAmount(t), 0);
 
   const filterPills = [
     `<button type="button" class="pill${ui.filterBucket === 'all' ? ' active' : ''}" data-action="set-bucket-filter" data-bucket="all">All</button>`,
@@ -1476,7 +1482,7 @@ function renderLog(metrics) {
     ? `
       <div class="filter-bar">
         ${ui.filterTag ? `<button type="button" class="active-filter-chip" data-action="clear-tag-filter">${esc(ui.filterTag)} ${icon('x', 12)}</button>` : ''}
-        <span class="muted num" style="font-size:12px;">${filtered.length} shown · ${esc(formatINR(filteredTotal))}</span>
+        <span class="muted num" style="font-size:12px;">${filtered.length} shown · <span class="privacy-val">${esc(formatINR(filteredTotal))}</span></span>
       </div>
     `
     : '';
@@ -1500,78 +1506,6 @@ function renderLog(metrics) {
 
       <div id="ledger-container" class="stack">
         ${renderLedgerGroups(filtered)}
-      </div>
-
-      <div class="card mt-8" id="settings-card">
-        <div class="card-header" style="margin-bottom:8px;">
-          <div class="card-title">Settings &amp; Sync</div>
-          <button type="button" class="sync-pill" data-action="open-cloud-sheet">
-            <span class="sync-dot ${syncDotClass()}"></span><span>${esc(syncLabel)}</span>
-          </button>
-        </div>
-
-        <div class="settings-row">
-          <div class="row-between">
-            <span class="field-label">Monthly Allowance</span>
-            <span class="muted num" style="font-size:11.5px;">Ring-fence ${esc(formatINR(previewRF))}</span>
-          </div>
-          <div class="segmented" role="group" aria-label="Monthly allowance">
-            <button type="button" class="seg-btn${state.allowance === 15000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="15000">₹15,000</button>
-            <button type="button" class="seg-btn${state.allowance === 20000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="20000">₹20,000</button>
-            <button type="button" class="seg-btn${showCustom ? ' active' : ''}" data-action="open-custom-allowance">Custom</button>
-          </div>
-          ${showCustom ? `
-            <div class="tag-input-row mt-8">
-              <input id="custom-allowance-input" type="number" inputmode="numeric" min="500" step="100" class="input num" placeholder="Enter allowance (₹)" value="${esc(ui.customAllowanceDraft || state.allowance)}">
-              <button type="button" class="btn btn-primary btn-sm" data-action="apply-custom-allowance">Apply</button>
-            </div>
-            <div class="muted num" style="font-size:11.5px;">
-              Parties ${esc(formatINR(previewCaps.parties))} · Campus ${esc(formatINR(previewCaps.campus))} · SDA ${esc(formatINR(previewCaps.sda))} · Wishlist ${esc(formatINR(previewCaps.wishlist))}
-            </div>
-          ` : ''}
-        </div>
-
-        <div class="settings-row">
-          <span class="field-label">Appearance</span>
-          <div class="segmented" role="group" aria-label="Theme preference">
-            <button type="button" class="seg-btn${state.theme === 'auto' ? ' active' : ''}" data-action="set-theme" data-theme="auto">Auto</button>
-            <button type="button" class="seg-btn${state.theme === 'light' ? ' active' : ''}" data-action="set-theme" data-theme="light">Light</button>
-            <button type="button" class="seg-btn${state.theme === 'dark' ? ' active' : ''}" data-action="set-theme" data-theme="dark">Dark</button>
-          </div>
-        </div>
-
-        <div class="settings-row">
-          <span class="field-label">Private GitHub Repo Sync (money-os-data)</span>
-          <div class="grid-2">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('zap', 15)} UPI Catch-Up</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="${configured ? 'cloud-sync-now' : 'open-cloud-sheet'}">${icon(configured ? 'refresh' : 'cloud', 15)} ${configured ? 'Sync Now' : 'Cloud Sync'}</button>
-          </div>
-        </div>
-
-        <div class="settings-row">
-          <span class="field-label">Backup &amp; Restore</span>
-          <div class="grid-2">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="export-json">${icon('download', 15)} Export JSON</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="import-json">${icon('upload', 15)} Import JSON</button>
-          </div>
-        </div>
-
-        <div class="settings-row">
-          <span class="field-label">Data Reset</span>
-          <div class="grid-2">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="load-sample">${icon('rotate', 15)} Load Sample</button>
-            <button type="button" class="btn btn-danger btn-sm" data-action="clear-all">${icon('trash', 15)} Clear All (₹0)</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card-muted">
-        <div class="card-title mb-8">Add to iPhone Home Screen</div>
-        <div class="install-steps">
-          <div class="install-step"><span class="install-num">1</span><span>Open Money OS in <strong>Safari</strong> on iPhone.</span></div>
-          <div class="install-step"><span class="install-num">2</span><span>Tap the <strong>Share</strong> icon in the bottom toolbar.</span></div>
-          <div class="install-step"><span class="install-num">3</span><span>Choose <strong>Add to Home Screen</strong> for full-screen offline use.</span></div>
-        </div>
       </div>
     </section>
   `;
@@ -1638,6 +1572,30 @@ function openEditTxSheet(txId) {
 
 function openWishlistSheet() {
   ui.sheet = { type: 'wishlist', name: '', target: '', allocated: '' };
+  openSheetOverlay();
+}
+
+function openMonthSheet() {
+  ui.sheet = { type: 'month' };
+  openSheetOverlay();
+}
+
+function openSettingsSheet() {
+  ui.sheet = { type: 'settings' };
+  openSheetOverlay();
+}
+
+function openParentEditSheet(id) {
+  const item = (state.parentAskItems || []).find((p) => p.id === id);
+  if (!item) return;
+  ui.sheet = {
+    type: 'parent-edit',
+    id: item.id,
+    name: item.name || '',
+    category: item.category || 'Essentials',
+    estCost: item.estCost ? String(item.estCost) : '',
+    note: item.note || '',
+  };
   openSheetOverlay();
 }
 
@@ -1942,29 +1900,29 @@ function renderPaySheet() {
 
   const preferredApp = getPreferredPayApp();
   const preferredLabel = preferredApp === 'gpay' ? 'GPay' : 'PhonePe';
+  const otherApp = preferredApp === 'gpay' ? 'phonepe' : 'gpay';
+  const otherLabel = otherApp === 'gpay' ? 'GPay' : 'PhonePe';
   const autoLaunch = state.autoLaunchPayOnScan !== false;
-  const quickSavedPayees = payees.filter((p) => (p.pa || '').trim().length > 0);
-  const savedChipsHtml = quickSavedPayees.length
+  const savedChipPool = payees.filter((p) => (p.pa || '').trim().length > 0);
+  const chipList = savedChipPool.length ? savedChipPool : payees.slice(0, 6);
+  const savedChipsHtml = chipList.length
     ? `
-      <div class="qr-saved-chips" role="list" aria-label="Quick saved campus QRs">
-        ${quickSavedPayees.map((p) => `
-          <button type="button" class="pill${selected && selected.id === p.id ? ' active' : ''}" data-action="pay-select-payee" data-id="${esc(p.id)}">${esc(p.name)}</button>
-        `).join('')}
+      <div class="field" style="gap:6px;">
+        <span class="field-label">Campus Saved Shops</span>
+        <div class="qr-saved-chips" role="list" aria-label="Quick saved campus QRs">
+          ${chipList.map((p) => `
+            <button type="button" class="pill${selected && selected.id === p.id ? ' active' : ''}" data-action="pay-select-payee" data-id="${esc(p.id)}">${esc(p.name)}</button>
+          `).join('')}
+        </div>
       </div>
     `
     : '';
 
-  const prefRowHtml = `
-    <div class="qr-app-pref-row">
-      <div class="segmented" role="group" aria-label="Default payment app">
-        <button type="button" class="seg-btn${preferredApp === 'gpay' ? ' active' : ''}" data-action="pay-set-app" data-app="gpay">GPay</button>
-        <button type="button" class="seg-btn${preferredApp === 'phonepe' ? ' active' : ''}" data-action="pay-set-app" data-app="phonepe">PhonePe</button>
-      </div>
-      <label class="qr-save-toggle">
-        <input type="checkbox" id="qr-autolaunch-check" data-action="pay-toggle-autolaunch"${autoLaunch ? ' checked' : ''}>
-        <span>Auto-open ${esc(preferredLabel)}</span>
-      </label>
-    </div>
+  const prefToggleHtml = `
+    <label class="qr-save-toggle" style="justify-content:space-between;">
+      <span>Auto-open ${esc(preferredLabel)} on QR scan</span>
+      <input type="checkbox" id="qr-autolaunch-check" data-action="pay-toggle-autolaunch"${autoLaunch ? ' checked' : ''}>
+    </label>
   `;
 
   const scannerStageHtml = (s.cameraActive || s.mode === 'scan')
@@ -1981,7 +1939,7 @@ function renderPaySheet() {
             ${icon('scan', 14)} ${s.cameraActive ? 'Stop Camera' : 'Live Scan'}
           </button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="pay-photo-qr">
-            ${icon('upload', 14)} Photo / Gallery
+            ${icon('upload', 14)} Photo
           </button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="pay-toggle-paste">
             ${icon('copy', 14)} Paste QR
@@ -2086,21 +2044,20 @@ function renderPaySheet() {
 
   const copyPaTarget = (s.mode === 'scan' && scanned?.parsed?.pa) || selected?.pa || '';
 
-  const payButtonsHtml = preferredApp === 'gpay'
-    ? `
-      <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
-      <button type="button" class="btn btn-secondary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
-    `
-    : `
-      <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
-      <button type="button" class="btn btn-secondary" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
-    `;
+  const payActionRowHtml = `
+    <div class="pay-action-row">
+      <button type="button" class="btn btn-primary pay-primary-cta" data-action="pay-launch" data-app="${preferredApp}" id="pay-primary-btn">Pay${esc(amtSuffix)} via ${esc(preferredLabel)}</button>
+      <button type="button" class="switch-app-pill" data-action="pay-set-app" data-app="${otherApp}" aria-label="Switch payment app to ${esc(otherLabel)}">
+        <span>${esc(otherLabel)}</span>${icon('repeat', 14)}
+      </button>
+    </div>
+  `;
 
   const bodyHtml = s.mode === 'directory'
     ? `
       <div class="row" style="gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-action="pay-batch-scan">${icon('scan', 14)} Batch Scan Campus QRs</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="pay-photo-qr">${icon('upload', 14)} Photo</button>
+        <button type="button" class="btn btn-primary btn-sm" style="flex:1;min-height:44px;" data-action="pay-batch-scan">${icon('scan', 14)} Batch Scan Campus QRs</button>
+        <button type="button" class="btn btn-secondary btn-sm" style="min-height:44px;" data-action="pay-photo-qr">${icon('upload', 14)} Photo</button>
       </div>
       ${scannerStageHtml}
       ${formHtml}
@@ -2124,16 +2081,11 @@ function renderPaySheet() {
           </div>
           <button type="button" class="stepper-btn" data-action="pay-step" data-delta="50">+50</button>
         </div>
-        <input id="pay-note-input" type="text" class="input mt-8" style="min-height:40px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
+        <input id="pay-note-input" type="text" class="input mt-8" style="min-height:44px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
       </div>
-      ${prefRowHtml}
-      <div class="field">
-        <span class="field-label">Launch Payment App</span>
-        <div class="pay-cta-grid">
-          ${payButtonsHtml}
-        </div>
-        ${copyPaTarget ? `<button type="button" class="btn btn-secondary btn-sm btn-block mt-8" data-action="pay-copy-pa" data-pa="${esc(copyPaTarget)}">${icon('copy', 14)} Copy UPI ID (${esc(copyPaTarget)})</button>` : ''}
-      </div>
+      ${payActionRowHtml}
+      ${prefToggleHtml}
+      ${copyPaTarget ? `<button type="button" class="btn btn-secondary btn-sm btn-block" style="min-height:42px;" data-action="pay-copy-pa" data-pa="${esc(copyPaTarget)}">${icon('copy', 14)} Copy UPI ID (${esc(copyPaTarget)})</button>` : ''}
       <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>tr</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
     `;
 
@@ -2354,6 +2306,174 @@ function renderSheet() {
     return;
   }
 
+  if (ui.sheet.type === 'month') {
+    const todayM = todayISO().slice(0, 7);
+    const monthSet = new Set([
+      prevMonthKey(state.activeMonth),
+      state.activeMonth,
+      nextMonthKey(state.activeMonth),
+      todayM,
+      ...(state.transactions || []).map((t) => String(t.date || '').slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m)),
+    ]);
+    const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+    const counts = {};
+    (state.transactions || []).forEach((t) => {
+      const m = String(t.date || '').slice(0, 7);
+      if (m) counts[m] = (counts[m] || 0) + 1;
+    });
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+        <h2 id="sheet-title" class="sheet-title">Select Month</h2>
+        <span style="min-width:56px;"></span>
+      </div>
+      <div class="sheet-body">
+        <div class="month-list">
+          ${months.map((m) => {
+            const c = counts[m] || 0;
+            const isAct = m === state.activeMonth;
+            const isNow = m === todayM ? ' · Current' : '';
+            return `
+              <button type="button" class="month-list-row${isAct ? ' active' : ''}" data-action="select-month" data-month="${esc(m)}">
+                <span>${esc(formatMonthLabel(m))}${esc(isNow)}</span>
+                <span class="muted num" style="font-size:12px;font-weight:500;">${c} ${c === 1 ? 'entry' : 'entries'}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (ui.sheet.type === 'settings') {
+    const isCustomAllowance = state.allowance !== 15000 && state.allowance !== 20000;
+    const showCustom = ui.customAllowanceOpen || isCustomAllowance;
+    const previewCaps = getBucketCaps(state.allowance, { parentsCoverProtein: Boolean(state.parentsCoverProtein) });
+    const previewRF = getRingFenceTotal(previewCaps);
+    const configured = isSyncConfigured(syncCfg);
+    const syncLabel = !configured
+      ? 'Local-only'
+      : ui.syncStatus === 'synced'
+        ? `Synced · ${formatSyncTime(syncCfg?.lastSyncAt)}`
+        : ui.syncStatus === 'offline'
+          ? 'Offline (will sync)'
+          : 'Ready to sync';
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+        <h2 id="sheet-title" class="sheet-title">Settings &amp; Sync</h2>
+        <button type="button" class="sync-pill" data-action="open-cloud-sheet" style="min-height:36px;">
+          <span class="sync-dot ${syncDotClass()}"></span><span>${esc(syncLabel)}</span>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div class="settings-row">
+          <div class="row-between">
+            <span class="field-label">Monthly Allowance</span>
+            <span class="muted num privacy-val" style="font-size:11.5px;">Ring-fence ${esc(formatINR(previewRF))}</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Monthly allowance">
+            <button type="button" class="seg-btn${state.allowance === 15000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="15000">₹15,000</button>
+            <button type="button" class="seg-btn${state.allowance === 20000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="20000">₹20,000</button>
+            <button type="button" class="seg-btn${showCustom ? ' active' : ''}" data-action="open-custom-allowance">Custom</button>
+          </div>
+          ${showCustom ? `
+            <div class="tag-input-row mt-8">
+              <input id="custom-allowance-input" type="number" inputmode="numeric" min="500" step="100" class="input num" placeholder="Enter allowance (₹)" value="${esc(ui.customAllowanceDraft || state.allowance)}">
+              <button type="button" class="btn btn-primary btn-sm" data-action="apply-custom-allowance">Apply</button>
+            </div>
+            <div class="muted num privacy-val" style="font-size:11.5px;">
+              Parties ${esc(formatINR(previewCaps.parties))} · Campus ${esc(formatINR(previewCaps.campus))} · SDA ${esc(formatINR(previewCaps.sda))} · Wishlist ${esc(formatINR(previewCaps.wishlist))}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Appearance</span>
+          <div class="segmented" role="group" aria-label="Theme preference">
+            <button type="button" class="seg-btn${state.theme === 'auto' ? ' active' : ''}" data-action="set-theme" data-theme="auto">Auto</button>
+            <button type="button" class="seg-btn${state.theme === 'light' ? ' active' : ''}" data-action="set-theme" data-theme="light">Light</button>
+            <button type="button" class="seg-btn${state.theme === 'dark' ? ' active' : ''}" data-action="set-theme" data-theme="dark">Dark</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Private GitHub Repo Sync (money-os-data)</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('zap', 15)} UPI Catch-Up</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="${configured ? 'cloud-sync-now' : 'open-cloud-sheet'}">${icon(configured ? 'refresh' : 'cloud', 15)} ${configured ? 'Sync Now' : 'Cloud Sync'}</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Backup &amp; Restore</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="export-json">${icon('download', 15)} Export JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="import-json">${icon('upload', 15)} Import JSON</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Data Reset</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="load-sample">${icon('rotate', 15)} Load Sample</button>
+            <button type="button" class="btn btn-danger btn-sm" data-action="clear-all">${icon('trash', 15)} Clear All (₹0)</button>
+          </div>
+        </div>
+
+        <div class="card-muted">
+          <div class="card-title mb-8">Add to iPhone Home Screen</div>
+          <div class="install-steps">
+            <div class="install-step"><span class="install-num">1</span><span>Open Money OS in <strong>Safari</strong> on iPhone.</span></div>
+            <div class="install-step"><span class="install-num">2</span><span>Tap the <strong>Share</strong> icon in the bottom toolbar.</span></div>
+            <div class="install-step"><span class="install-num">3</span><span>Choose <strong>Add to Home Screen</strong> for full-screen offline use.</span></div>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (ui.sheet.type === 'parent-edit') {
+    const pe = ui.sheet;
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Cancel</button>
+        <h2 id="sheet-title" class="sheet-title">Edit Parent Item</h2>
+        <span style="min-width:56px;"></span>
+      </div>
+      <form id="parent-edit-form" class="sheet-body">
+        <div class="field">
+          <label class="field-label" for="pe-name">Item Name</label>
+          <input id="pe-name" type="text" class="input" value="${esc(pe.name)}" required>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label" for="pe-cat">Category</label>
+            <select id="pe-cat" class="select">
+              ${['Nutrition', 'Essentials', 'Academics', 'Gear'].map((cat) => `<option value="${cat}"${pe.category === cat ? ' selected' : ''}>${cat}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="pe-cost">Est. ₹</label>
+            <input id="pe-cost" type="number" inputmode="numeric" min="0" class="input num" value="${esc(pe.estCost)}">
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="pe-note">Note (optional)</label>
+          <input id="pe-note" type="text" class="input" value="${esc(pe.note)}">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block mt-8">Save Changes</button>
+        <button type="button" class="btn btn-danger btn-block btn-sm" data-action="pa-delete" data-id="${esc(pe.id)}">${icon('trash', 15)} Delete Item</button>
+      </form>
+    `;
+    return;
+  }
+
   if (ui.sheet.type === 'wishlist') {
     sheetEl.innerHTML = `
       <div class="sheet-grab"></div>
@@ -2518,12 +2638,11 @@ function renderSheet() {
 
 function syncKeypadTrayLive() {
   const slider = document.getElementById('kp-amt-slider');
-  const amtInput = document.getElementById('kp-custom-amt');
+  const sliderValEl = document.getElementById('kp-slider-val');
   const amt = ui.kpTrayTotal;
-  if (slider) slider.value = String(Math.min(1500, Math.max(0, amt)));
-  if (amtInput && document.activeElement !== amtInput) {
-    amtInput.value = amt > 0 ? String(amt) : '';
-  }
+  const clampedSlider = Math.min(1500, Math.max(0, amt));
+  if (slider) slider.value = String(clampedSlider);
+  if (sliderValEl) sliderValEl.textContent = formatINR(clampedSlider);
 
   const section = getActiveKeypadSection();
   const amtEl = document.getElementById('zen-pad-amt');
@@ -2725,7 +2844,12 @@ document.addEventListener('click', async (e) => {
   }
 
   if (e.target.closest('#fab-add')) {
-    openNewTxSheet();
+    if (ui.tab === 'today') {
+      ui.kpEditingAmt = false;
+      openPaySheet(null, 'scan', true);
+    } else {
+      openNewTxSheet();
+    }
     return;
   }
 
@@ -2848,15 +2972,27 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
-    case 'jump-allowance': {
-      ui.tab = 'log';
-      render();
-      requestAnimationFrame(() => {
-        const card = document.getElementById('settings-card');
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
+    case 'open-month-sheet':
+      openMonthSheet();
+      break;
+
+    case 'select-month': {
+      const targetMonth = actionEl.dataset.month;
+      if (targetMonth && /^\d{4}-\d{2}$/.test(targetMonth)) {
+        ui.activeDayIdx = -1;
+        ui.activeWeekIdx = -1;
+        ui.triageIndex = 0;
+        commitState({ ...state, activeMonth: targetMonth });
+        closeSheet();
+        render();
+      }
       break;
     }
+
+    case 'open-settings-sheet':
+    case 'jump-allowance':
+      openSettingsSheet();
+      break;
 
     case 'goto-log':
       ui.tab = 'log';
@@ -3124,10 +3260,11 @@ document.addEventListener('click', async (e) => {
         syncAmountInputWidth(inp, ui.sheet.amount);
       }
       const suf = nextAmt > 0 ? ` ${formatINR(nextAmt)}` : '';
-      const pBtn = document.getElementById('pay-btn-phonepe');
-      const gBtn = document.getElementById('pay-btn-gpay');
-      if (pBtn) pBtn.textContent = `Pay${suf} · PhonePe`;
-      if (gBtn) gBtn.textContent = `Pay${suf} · GPay`;
+      const primaryBtn = document.getElementById('pay-primary-btn');
+      if (primaryBtn) {
+        const lbl = getPreferredPayApp() === 'gpay' ? 'GPay' : 'PhonePe';
+        primaryBtn.textContent = `Pay${suf} via ${lbl}`;
+      }
       break;
     }
 
@@ -3400,6 +3537,19 @@ document.addEventListener('click', async (e) => {
     }
 
     // --- Nightly Sort Queue (Triage) ---
+    case 'triage-prev': {
+      ui.triageIndex = Math.max(0, (Number(ui.triageIndex) || 0) - 1);
+      render();
+      break;
+    }
+
+    case 'triage-next': {
+      const list = computeMonthMetrics(state, state.activeMonth).unsortedTxs || [];
+      ui.triageIndex = Math.min(Math.max(0, list.length - 1), (Number(ui.triageIndex) || 0) + 1);
+      render();
+      break;
+    }
+
     case 'triage-bucket': {
       const id = actionEl.dataset.id;
       const tx = (state.transactions || []).find((t) => t.id === id);
@@ -3561,9 +3711,14 @@ document.addEventListener('click', async (e) => {
       render();
       break;
 
+    case 'pa-edit':
+      openParentEditSheet(actionEl.dataset.id);
+      break;
+
     case 'pa-delete': {
       const prev = cloneState(state);
       commitState(deleteParentAskItem(state, actionEl.dataset.id));
+      if (ui.sheet?.type === 'parent-edit') closeSheet();
       render();
       showToast('Removed parent item', () => {
         commitState(prev);
@@ -3629,6 +3784,7 @@ document.addEventListener('click', async (e) => {
       ui.customAllowanceDraft = '';
       commitState({ ...state, allowance: amt, updatedAt: new Date().toISOString() });
       render();
+      if (ui.sheet?.type === 'settings') renderSheet();
       showToast(`Allowance set to ${formatINR(amt)}`);
       break;
     }
@@ -3637,6 +3793,7 @@ document.addEventListener('click', async (e) => {
       ui.customAllowanceOpen = true;
       ui.customAllowanceDraft = String(state.allowance);
       render();
+      if (ui.sheet?.type === 'settings') renderSheet();
       const input = document.getElementById('custom-allowance-input');
       if (input) input.focus();
       break;
@@ -3653,6 +3810,7 @@ document.addEventListener('click', async (e) => {
       ui.customAllowanceDraft = String(val);
       commitState({ ...state, allowance: val, updatedAt: new Date().toISOString() });
       render();
+      if (ui.sheet?.type === 'settings') renderSheet();
       showToast(`Allowance set to ${formatINR(val)}`);
       break;
     }
@@ -3660,6 +3818,7 @@ document.addEventListener('click', async (e) => {
     case 'set-theme':
       commitState({ ...state, theme: actionEl.dataset.theme || 'auto', updatedAt: new Date().toISOString() });
       render();
+      if (ui.sheet?.type === 'settings') renderSheet();
       break;
 
     case 'export-json':
@@ -3944,6 +4103,24 @@ document.addEventListener('submit', async (e) => {
     ui.parentFormOpen = false;
     render();
     showToast(`Added ${name} to Ask Parents list`);
+  } else if (e.target.id === 'parent-edit-form' && ui.sheet?.type === 'parent-edit') {
+    e.preventDefault();
+    const name = document.getElementById('pe-name')?.value?.trim() || '';
+    const category = document.getElementById('pe-cat')?.value || 'Essentials';
+    const estCost = Math.max(0, Math.round(Number(document.getElementById('pe-cost')?.value) || 0));
+    const note = document.getElementById('pe-note')?.value?.trim() || '';
+    if (!name) return;
+    const editId = ui.sheet.id;
+    commitState({
+      ...state,
+      parentAskItems: (state.parentAskItems || []).map((it) => (
+        it.id === editId ? { ...it, name, category, estCost, note, updatedAt: new Date().toISOString() } : it
+      )),
+      updatedAt: new Date().toISOString(),
+    });
+    closeSheet();
+    render();
+    showToast(`Updated ${name}`);
   } else if (e.target.id === 'sub-add-form') {
     e.preventDefault();
     const name = document.getElementById('sub-name')?.value?.trim() || '';
@@ -4021,16 +4198,8 @@ document.addEventListener('input', (e) => {
     return;
   }
 
-  // Keypad custom amount slider & numeric input
+  // Keypad custom amount slider
   if (id === 'kp-amt-slider') {
-    ui.kpTrayTotal = Math.max(0, Math.round(Number(e.target.value) || 0));
-    ui.kpTrayParts = ui.kpTrayTotal > 0 ? [ui.kpTrayTotal] : [];
-    const numEl = document.getElementById('kp-custom-amt');
-    if (numEl) numEl.value = ui.kpTrayTotal > 0 ? String(ui.kpTrayTotal) : '';
-    syncKeypadTrayLive();
-    return;
-  }
-  if (id === 'kp-custom-amt') {
     ui.kpTrayTotal = Math.max(0, Math.round(Number(e.target.value) || 0));
     ui.kpTrayParts = ui.kpTrayTotal > 0 ? [ui.kpTrayTotal] : [];
     syncKeypadTrayLive();
@@ -4072,10 +4241,11 @@ document.addEventListener('input', (e) => {
       syncAmountInputWidth(e.target, nextVal);
       const n = clamped;
       const suf = n > 0 ? ` ${formatINR(n)}` : '';
-      const pBtn = document.getElementById('pay-btn-phonepe');
-      const gBtn = document.getElementById('pay-btn-gpay');
-      if (pBtn) pBtn.textContent = `Pay${suf} · PhonePe`;
-      if (gBtn) gBtn.textContent = `Pay${suf} · GPay`;
+      const primaryBtn = document.getElementById('pay-primary-btn');
+      if (primaryBtn) {
+        const lbl = getPreferredPayApp() === 'gpay' ? 'GPay' : 'PhonePe';
+        primaryBtn.textContent = `Pay${suf} via ${lbl}`;
+      }
     } else if (id === 'pay-note-input') {
       ui.sheet.note = e.target.value;
     } else if (id === 'payee-qr-input') {

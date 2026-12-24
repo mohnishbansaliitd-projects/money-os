@@ -115,7 +115,7 @@ export function renderDailySpendChart(dailyBars = [], dailySafeGuide = 0, active
   const guideSvg = guideY >= padTop - 4 && guideY <= baselineY
     ? `
       <line x1="${padLeft}" y1="${guideY.toFixed(1)}" x2="${width - padRight}" y2="${guideY.toFixed(1)}"
-        stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
+        stroke="var(--chart-guide)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.85" />
       <text x="${width - padRight}" y="${Math.max(11, guideY - 5).toFixed(1)}" text-anchor="end"
         font-size="10" font-weight="500" fill="var(--muted)">Pace <tspan class="privacy-val">${esc(fmtShortINR(guide))}</tspan></text>
     `
@@ -194,7 +194,7 @@ export function renderWeeklySpendChart(weeklyBars = [], weeklyTarget = 0) {
   const guideSvg = targetY >= padTop - 4 && targetY <= baselineY
     ? `
       <line x1="${padLeft}" y1="${targetY.toFixed(1)}" x2="${width - padRight}" y2="${targetY.toFixed(1)}"
-        stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.7" />
+        stroke="var(--chart-guide)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.85" />
       <text x="${width - padRight}" y="${Math.max(11, targetY - 5).toFixed(1)}" text-anchor="end"
         font-size="10" font-weight="500" fill="var(--muted)">Target <tspan class="privacy-val">${esc(fmtShortINR(target))}</tspan></text>
     `
@@ -338,7 +338,7 @@ const SANKEY_COLORS = {
  */
 export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMode = false) {
   const width = 340;
-  const height = 194;
+  const height = 236;
   const inflow = Math.max(0, Number(sankeyFlow?.totalInflow) || 0);
   const overspent = Math.max(0, Number(sankeyFlow?.overspent) || 0);
   const nodes = Array.isArray(sankeyFlow?.nodes) ? sankeyFlow.nodes : [];
@@ -349,18 +349,18 @@ export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMod
 
   const leftX = 12;
   const leftW = 10;
-  const rightX = 192;
+  const rightX = 188;
   const rightW = 10;
-  const padY = 20;
-  const gap = 8;
+  const padY = 22;
+  const gap = 10;
   const usableH = height - padY * 2;
   const totalNodeAmt = nodes.reduce((s, n) => s + Math.max(0, Number(n.amount) || 0), 0);
   const flowTotal = Math.max(inflow, totalNodeAmt, 1);
 
-  // Target heights (ensure >= 5px for visible clickable lanes even on 0-value nodes)
+  // Target heights (ensure >= 12px for active lanes, >= 8px for zero-value lanes)
   const rawHeights = nodes.map((n) => {
     const a = Math.max(0, Number(n.amount) || 0);
-    return a > 0 ? Math.max(8, (a / flowTotal) * (usableH - gap * (nodes.length - 1))) : 5;
+    return a > 0 ? Math.max(12, (a / flowTotal) * (usableH - gap * (nodes.length - 1))) : 8;
   });
   const totalRightH = rawHeights.reduce((s, h) => s + h, 0) + gap * (nodes.length - 1);
   const scaleR = totalRightH > usableH ? usableH / totalRightH : 1;
@@ -389,9 +389,9 @@ export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMod
   });
 
   // Second pass: collision-avoidance for 2-line right-side labels (top-down + bottom-up clamp)
-  const MIN_LABEL_GAP = 29;
-  const minLabelY = 24;
-  const maxLabelY = height - 14;
+  const MIN_LABEL_GAP = 34;
+  const minLabelY = 26;
+  const maxLabelY = height - 16;
   for (let i = 0; i < layout.length; i += 1) {
     if (i === 0) {
       layout[i].labelY = Math.max(minLabelY, layout[i].midY);
@@ -442,8 +442,8 @@ export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMod
       <g data-sankey-node="${esc(n.id)}" role="button" tabindex="0" style="cursor:pointer;opacity:${labelOp};transition:opacity 160ms ease-out;">
         <rect x="${rightX}" y="${rY0.toFixed(1)}" width="${rightW}" height="${rH.toFixed(1)}" rx="3" fill="${color}" />
         ${leaderSvg}
-        <text x="${textX}" y="${(labelY - 5).toFixed(1)}" dominant-baseline="middle" font-size="10.5" font-weight="${isSel ? '700' : '600'}" fill="var(--ink, #141413)">${esc(n.label)}</text>
-        <text x="${textX}" y="${(labelY + 7).toFixed(1)}" dominant-baseline="middle" font-size="9.5" font-weight="500" fill="var(--muted, #6B6A66)" style="font-variant-numeric:tabular-nums;">${pct}% · <tspan class="privacy-val">${esc(shortAmt)}</tspan></text>
+        <text x="${textX}" y="${(labelY - 6).toFixed(1)}" dominant-baseline="middle" font-size="11" font-weight="${isSel ? '700' : '600'}" fill="var(--ink, #141413)">${esc(n.label)}</text>
+        <text x="${textX}" y="${(labelY + 7.5).toFixed(1)}" dominant-baseline="middle" font-size="10" font-weight="500" fill="var(--muted, #6B6A66)" style="font-variant-numeric:tabular-nums;">${pct}% · <tspan class="privacy-val">${esc(shortAmt)}</tspan></text>
       </g>
     `);
   });
@@ -456,7 +456,7 @@ export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMod
     <div class="sankey-wrap" data-privacy-active="${privacyMode ? 'true' : 'false'}">
       <svg class="sankey-svg" viewBox="0 0 ${width} ${height}" width="100%" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Monthly cash flow Sankey diagram">
         <rect x="${leftX}" y="${padY}" width="${leftW}" height="${leftH}" rx="4" fill="var(--ink, #141413)" />
-        <text x="${leftX}" y="10" font-size="9.5" font-weight="600" fill="var(--muted, #6B6A66)" letter-spacing="0.04em">INFLOW · <tspan class="privacy-val">${esc(fmtShortINR(inflow))}</tspan></text>
+        <text x="${leftX}" y="12" font-size="10" font-weight="600" fill="var(--muted, #6B6A66)" letter-spacing="0.04em">INFLOW · <tspan class="privacy-val">${esc(fmtShortINR(inflow))}</tspan></text>
         ${ribbons.join('')}
         ${targets.join('')}
       </svg>
