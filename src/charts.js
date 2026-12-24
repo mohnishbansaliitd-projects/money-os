@@ -117,7 +117,7 @@ export function renderDailySpendChart(dailyBars = [], dailySafeGuide = 0, active
       <line x1="${padLeft}" y1="${guideY.toFixed(1)}" x2="${width - padRight}" y2="${guideY.toFixed(1)}"
         stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.65" />
       <text x="${width - padRight}" y="${Math.max(11, guideY - 5).toFixed(1)}" text-anchor="end"
-        font-size="10" font-weight="500" fill="var(--muted)">Pace ${esc(fmtShortINR(guide))}</text>
+        font-size="10" font-weight="500" fill="var(--muted)">Pace <tspan class="privacy-val">${esc(fmtShortINR(guide))}</tspan></text>
     `
     : '';
 
@@ -139,7 +139,7 @@ export function renderDailySpendChart(dailyBars = [], dailySafeGuide = 0, active
     const stroke = (!isActive && isOver) ? ' stroke="var(--terracotta)" stroke-width="1"' : '';
 
     const valLabel = isActive
-      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 7).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${isOver ? 'var(--terracotta)' : 'var(--ink)'}">${esc(fmtShortINR(val))}</text>`
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 7).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${isOver ? 'var(--terracotta)' : 'var(--ink)'}" class="privacy-val">${esc(fmtShortINR(val))}</text>`
       : '';
 
     return `
@@ -196,7 +196,7 @@ export function renderWeeklySpendChart(weeklyBars = [], weeklyTarget = 0) {
       <line x1="${padLeft}" y1="${targetY.toFixed(1)}" x2="${width - padRight}" y2="${targetY.toFixed(1)}"
         stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.7" />
       <text x="${width - padRight}" y="${Math.max(11, targetY - 5).toFixed(1)}" text-anchor="end"
-        font-size="10" font-weight="500" fill="var(--muted)">Target ${esc(fmtShortINR(target))}</text>
+        font-size="10" font-weight="500" fill="var(--muted)">Target <tspan class="privacy-val">${esc(fmtShortINR(target))}</tspan></text>
     `
     : '';
 
@@ -217,7 +217,7 @@ export function renderWeeklySpendChart(weeklyBars = [], weeklyTarget = 0) {
     return `
       <g class="chart-bar-group${isCurrent ? ' is-active' : ''}" data-chart-week="${idx}">
         <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="7" fill="${fill}"${stroke} />
-        <text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="${isCurrent ? '600' : '500'}" fill="${isCurrent ? (isOver ? 'var(--terracotta)' : 'var(--ink)') : 'var(--muted)'}">${esc(fmtShortINR(val))}</text>
+        <text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="${isCurrent ? '600' : '500'}" fill="${isCurrent ? (isOver ? 'var(--terracotta)' : 'var(--ink)') : 'var(--muted)'}" class="privacy-val">${esc(fmtShortINR(val))}</text>
         <text x="${(x + barW / 2).toFixed(1)}" y="${(height - 10).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="${isCurrent ? '600' : '500'}" fill="${isCurrent ? 'var(--ink)' : 'var(--muted)'}">${esc(label)}</text>
       </g>
     `;
@@ -261,10 +261,208 @@ export function renderTagLeakBars(tagBreakdown = [], activeTag = null) {
         <span class="tag-bar-track">
           <span class="tag-bar-fill" style="width:${pct}%;"></span>
         </span>
-        <span class="tag-bar-val num">${esc(fmtINR(item.amount))}</span>
+        <span class="tag-bar-val num privacy-val">${esc(fmtINR(item.amount))}</span>
       </button>
     `;
   }).join('');
+}
+
+/**
+ * Ref 01 — Copilot Money inspired calm hero pacing curve.
+ * Plots dotted ideal cumulative spend vs solid actual cumulative spend + endpoint dot.
+ * @param {Array<{day:number, actual:number, ideal:number}>} pacingSeries
+ * @param {'sage'|'amber'|'terracotta'} [status='sage']
+ * @returns {string} HTML string
+ */
+export function renderHeroPacingCurve(pacingSeries = [], status = 'sage') {
+  const safeStatus = ['sage', 'amber', 'terracotta'].includes(status) ? status : 'sage';
+  const width = 220;
+  const height = 36;
+  const padX = 6;
+  const padTop = 6;
+  const padBottom = 6;
+  const plotW = width - padX * 2;
+  const plotH = height - padTop - padBottom;
+  const baselineY = height - padBottom;
+
+  const series = Array.isArray(pacingSeries) ? pacingSeries : [];
+  if (series.length < 2) {
+    return `
+      <div class="zen-pace-wrap" role="img" aria-label="No routine spend pace yet">
+        <svg class="zen-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="36" preserveAspectRatio="xMidYMid meet">
+          <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" class="pace-ideal" stroke="var(--border-strong, #D6D3CB)" stroke-width="1.25" stroke-dasharray="2.5 3.5" />
+        </svg>
+      </div>
+    `;
+  }
+
+  const maxVal = Math.max(
+    ...series.map((p) => Math.max(Number(p.actual) || 0, Number(p.ideal) || 0)),
+    100
+  ) * 1.12;
+
+  const toX = (i) => padX + (i / Math.max(1, series.length - 1)) * plotW;
+  const toY = (v) => baselineY - (Math.max(0, Number(v) || 0) / maxVal) * plotH;
+
+  const idealD = series.map((p, i) => `${i === 0 ? 'M' : 'L'}${toX(i).toFixed(1)},${toY(p.ideal).toFixed(1)}`).join(' ');
+  const actualD = series.map((p, i) => `${i === 0 ? 'M' : 'L'}${toX(i).toFixed(1)},${toY(p.actual).toFixed(1)}`).join(' ');
+  const lastIdx = series.length - 1;
+  const endX = toX(lastIdx).toFixed(1);
+  const endY = toY(series[lastIdx].actual).toFixed(1);
+
+  return `
+    <div class="zen-pace-wrap" role="img" aria-label="Cumulative routine spend pace curve">
+      <svg class="zen-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="36" preserveAspectRatio="xMidYMid meet">
+        <path d="${idealD}" fill="none" class="pace-ideal" stroke-dasharray="2.5 3.5" />
+        <path d="${actualD}" fill="none" class="pace-actual is-${safeStatus}" />
+        <circle cx="${endX}" cy="${endY}" r="3.2" class="pace-dot is-${safeStatus}" />
+      </svg>
+    </div>
+  `;
+}
+
+const SANKEY_COLORS = {
+  sage: 'var(--sage, #2F5D50)',
+  ink: 'var(--ink, #141413)',
+  terracotta: 'var(--terracotta, #B5543A)',
+  amber: 'var(--amber, #A8762E)',
+  muted: 'var(--muted, #8E8D89)',
+};
+
+/**
+ * Ref 11 — Monarch Money inspired interactive Cash Flow Sankey SVG.
+ * @param {{totalInflow:number, overspent?:number, nodes:Array<{id:string, label:string, amount:number, pct:number, colorKey:string}>}} sankeyFlow
+ * @param {string|null} [activeNodeId=null]
+ * @param {boolean} [privacyMode=false]
+ * @returns {string} HTML string
+ */
+export function renderCashFlowSankey(sankeyFlow, activeNodeId = null, privacyMode = false) {
+  const width = 340;
+  const height = 194;
+  const inflow = Math.max(0, Number(sankeyFlow?.totalInflow) || 0);
+  const overspent = Math.max(0, Number(sankeyFlow?.overspent) || 0);
+  const nodes = Array.isArray(sankeyFlow?.nodes) ? sankeyFlow.nodes : [];
+
+  if (inflow <= 0 || !nodes.length) {
+    return `<div class="empty-state">Set a monthly allowance to visualize cash flow.</div>`;
+  }
+
+  const leftX = 12;
+  const leftW = 10;
+  const rightX = 192;
+  const rightW = 10;
+  const padY = 20;
+  const gap = 8;
+  const usableH = height - padY * 2;
+  const totalNodeAmt = nodes.reduce((s, n) => s + Math.max(0, Number(n.amount) || 0), 0);
+  const flowTotal = Math.max(inflow, totalNodeAmt, 1);
+
+  // Target heights (ensure >= 5px for visible clickable lanes even on 0-value nodes)
+  const rawHeights = nodes.map((n) => {
+    const a = Math.max(0, Number(n.amount) || 0);
+    return a > 0 ? Math.max(8, (a / flowTotal) * (usableH - gap * (nodes.length - 1))) : 5;
+  });
+  const totalRightH = rawHeights.reduce((s, h) => s + h, 0) + gap * (nodes.length - 1);
+  const scaleR = totalRightH > usableH ? usableH / totalRightH : 1;
+
+  let curRightY = padY + (usableH - (rawHeights.reduce((s, h) => s + h * scaleR, 0) + gap * (nodes.length - 1))) / 2;
+  let curLeftY = padY;
+  const leftH = usableH;
+
+  // First pass: compute exact proportional ribbon & bar geometry
+  const layout = nodes.map((n, idx) => {
+    const amt = Math.max(0, Number(n.amount) || 0);
+    const pct = Number.isFinite(Number(n.pct)) ? Math.round(Number(n.pct)) : Math.round((amt / flowTotal) * 100);
+    const color = SANKEY_COLORS[n.colorKey] || SANKEY_COLORS.muted;
+
+    const rH = Math.max(5, rawHeights[idx] * scaleR);
+    const rY0 = curRightY;
+    const rY1 = rY0 + rH;
+    curRightY = rY1 + gap;
+
+    const lH = amt > 0 ? Math.max(3, (amt / flowTotal) * leftH) : 1.5;
+    const lY0 = curLeftY;
+    const lY1 = Math.min(padY + leftH, lY0 + lH);
+    curLeftY = Math.min(padY + leftH, lY1);
+
+    return { n, amt, pct, color, rH, rY0, rY1, lY0, lY1, midY: (rY0 + rY1) / 2, labelY: (rY0 + rY1) / 2 };
+  });
+
+  // Second pass: collision-avoidance for 2-line right-side labels (top-down + bottom-up clamp)
+  const MIN_LABEL_GAP = 29;
+  const minLabelY = 24;
+  const maxLabelY = height - 14;
+  for (let i = 0; i < layout.length; i += 1) {
+    if (i === 0) {
+      layout[i].labelY = Math.max(minLabelY, layout[i].midY);
+    } else {
+      layout[i].labelY = Math.max(layout[i].midY, layout[i - 1].labelY + MIN_LABEL_GAP);
+    }
+  }
+  for (let i = layout.length - 1; i >= 0; i -= 1) {
+    if (i === layout.length - 1) {
+      layout[i].labelY = Math.min(maxLabelY, layout[i].labelY);
+    } else {
+      layout[i].labelY = Math.min(layout[i].labelY, layout[i + 1].labelY - MIN_LABEL_GAP);
+    }
+  }
+  if (layout.length && layout[0].labelY < minLabelY) {
+    layout[0].labelY = minLabelY;
+    for (let i = 1; i < layout.length; i += 1) {
+      layout[i].labelY = Math.max(layout[i].labelY, layout[i - 1].labelY + MIN_LABEL_GAP);
+    }
+  }
+
+  const hasActive = Boolean(activeNodeId && nodes.some((n) => n.id === activeNodeId));
+  const ribbons = [];
+  const targets = [];
+
+  layout.forEach(({ n, amt, pct, color, rH, rY0, rY1, lY0, lY1, midY, labelY }) => {
+    const isSel = hasActive && activeNodeId === n.id;
+    const stateCls = hasActive ? (isSel ? ' is-active' : ' is-dimmed') : '';
+
+    const x0 = leftX + leftW;
+    const x1 = rightX;
+    const cx = (x0 + x1) / 2;
+    const d = `M${x0},${lY0.toFixed(1)} C${cx},${lY0.toFixed(1)} ${cx},${rY0.toFixed(1)} ${x1},${rY0.toFixed(1)} L${x1},${rY1.toFixed(1)} C${cx},${rY1.toFixed(1)} ${cx},${lY1.toFixed(1)} ${x0},${lY1.toFixed(1)} Z`;
+
+    ribbons.push(
+      `<path d="${d}" fill="${color}" class="sankey-ribbon${stateCls}" data-sankey-node="${esc(n.id)}" role="button" tabindex="0" aria-label="${esc(n.label)}: ${esc(fmtINR(amt))} (${pct}%)" />`
+    );
+
+    const labelOp = hasActive ? (isSel ? '1' : '0.4') : '1';
+    const shortAmt = fmtShortINR(amt);
+    const shifted = Math.abs(labelY - midY) > 3;
+    const leaderSvg = shifted
+      ? `<path d="M${rightX + rightW + 1},${midY.toFixed(1)} L${rightX + rightW + 7},${midY.toFixed(1)} L${rightX + rightW + 11},${labelY.toFixed(1)} L${rightX + rightW + 15},${labelY.toFixed(1)}" fill="none" stroke="var(--border-strong, #D6D3CB)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />`
+      : '';
+    const textX = shifted ? rightX + rightW + 18 : rightX + rightW + 10;
+
+    targets.push(`
+      <g data-sankey-node="${esc(n.id)}" role="button" tabindex="0" style="cursor:pointer;opacity:${labelOp};transition:opacity 160ms ease-out;">
+        <rect x="${rightX}" y="${rY0.toFixed(1)}" width="${rightW}" height="${rH.toFixed(1)}" rx="3" fill="${color}" />
+        ${leaderSvg}
+        <text x="${textX}" y="${(labelY - 5).toFixed(1)}" dominant-baseline="middle" font-size="10.5" font-weight="${isSel ? '700' : '600'}" fill="var(--ink, #141413)">${esc(n.label)}</text>
+        <text x="${textX}" y="${(labelY + 7).toFixed(1)}" dominant-baseline="middle" font-size="9.5" font-weight="500" fill="var(--muted, #6B6A66)" style="font-variant-numeric:tabular-nums;">${pct}% · <tspan class="privacy-val">${esc(shortAmt)}</tspan></text>
+      </g>
+    `);
+  });
+
+  const overspentHtml = overspent > 0
+    ? `<div class="muted" style="font-size:11px;margin-top:6px;">Overspent by <span class="terracotta privacy-val" style="font-weight:650;">${esc(fmtINR(overspent))}</span> above monthly allowance.</div>`
+    : '';
+
+  return `
+    <div class="sankey-wrap" data-privacy-active="${privacyMode ? 'true' : 'false'}">
+      <svg class="sankey-svg" viewBox="0 0 ${width} ${height}" width="100%" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Monthly cash flow Sankey diagram">
+        <rect x="${leftX}" y="${padY}" width="${leftW}" height="${leftH}" rx="4" fill="var(--ink, #141413)" />
+        <text x="${leftX}" y="10" font-size="9.5" font-weight="600" fill="var(--muted, #6B6A66)" letter-spacing="0.04em">INFLOW · <tspan class="privacy-val">${esc(fmtShortINR(inflow))}</tspan></text>
+        ${ribbons.join('')}
+        ${targets.join('')}
+      </svg>
+      ${overspentHtml}
+    </div>
+  `;
 }
 
 export { BAR_PALETTE };

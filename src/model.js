@@ -491,9 +491,10 @@ function sortTransactions(txs) {
 export function createEmptyState(allowance = 20000, refDate = new Date()) {
   const activeMonth = monthKeyFromDate(todayISO(refDate));
   return {
-    version: 5,
+    version: 7,
     allowance: Math.round(Number(allowance) || 20000),
     theme: 'auto',
+    privacyMode: false,
     activeMonth,
     isSampleData: false,
     parentsCoverProtein: false,
@@ -554,7 +555,7 @@ export function createSampleState(refDate = new Date()) {
     { id: 'smp-09', date: dayDate(atPct(0.42)), amount: 180, bucketId: 'essentials', note: 'Hostel Haircut', tags: ['#grooming'], createdAt: baseTs - 13000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
     { id: 'smp-10', date: dayDate(atPct(0.48)), amount: 90, bucketId: 'sda', note: 'Rajma Chawal (SDA)', tags: ['#sda', '#food'], createdAt: baseTs - 12000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
     { id: 'smp-11', date: dayDate(atPct(0.52)), amount: 320, bucketId: 'books', note: 'Psychology Book', tags: ['#books', '#psych'], createdAt: baseTs - 11000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
-    { id: 'smp-12', date: dayDate(atPct(0.58)), amount: 1500, bucketId: 'parties', note: 'Delhi Party Night (SDA)', tags: ['#party', '#delhi'], createdAt: baseTs - 10000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-12', date: dayDate(atPct(0.58)), amount: 1500, bucketId: 'parties', note: 'Delhi Party Night (SDA)', tags: ['#party', '#delhi'], createdAt: baseTs - 10000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false, refunds: [{ id: 'ref-kabir-01', amount: 500, from: 'Kabir', date: dayDate(Math.min(todayDay, atPct(0.58) + 1)) }] },
     { id: 'smp-13', date: dayDate(atPct(0.59)), amount: 250, bucketId: 'parties', note: 'Split Uber to Hostel', tags: ['#uber', '#split', '#delhi'], createdAt: baseTs - 9000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
     { id: 'smp-14', date: daysAgo(4), amount: 30, bucketId: 'campus', note: 'Nescafe Sandwich', tags: ['#nescafe', '#sandwich', '#campus'], createdAt: baseTs - 8000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
     { id: 'smp-15', date: daysAgo(3), amount: 250, bucketId: 'sda', note: 'Swiggy Late Dinner', tags: ['#swiggy', '#food'], createdAt: baseTs - 7000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
@@ -569,9 +570,10 @@ export function createSampleState(refDate = new Date()) {
   const caps = getBucketCaps(20000, { parentsCoverProtein: true });
 
   return {
-    version: 5,
+    version: 7,
     allowance: 20000,
     theme: 'auto',
+    privacyMode: false,
     activeMonth,
     isSampleData: true,
     parentsCoverProtein: true,
@@ -727,6 +729,111 @@ export function toggleInvestingStep(state, stepKey) {
   };
 }
 
+function normalizeRefundsList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const r of raw) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const amt = Math.round(Number(r.amount) || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : makeId('ref');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const from = typeof r.from === 'string' && r.from.trim() ? r.from.trim() : 'Refund';
+    const date = typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : todayISO();
+    out.push({ id, amount: amt, from, date });
+  }
+  return out;
+}
+
+export function getRefundedTotal(tx) {
+  if (!tx || !Array.isArray(tx.refunds)) return 0;
+  let sum = 0;
+  for (const r of tx.refunds) {
+    const amt = Math.round(Number(r?.amount) || 0);
+    if (Number.isFinite(amt) && amt > 0) sum += amt;
+  }
+  return sum;
+}
+
+export function getNetAmount(tx) {
+  const gross = Math.round(Number(tx?.amount) || 0);
+  if (!Number.isFinite(gross) || gross <= 0) return 0;
+  return Math.max(0, gross - getRefundedTotal(tx));
+}
+
+export function addTransactionRefund(state, txId, { amount, from = 'Refund', date = todayISO() } = {}) {
+  const txs = state.transactions || [];
+  const target = txs.find((t) => t.id === txId);
+  if (!target) {
+    return { ok: false, state, refund: null, error: 'Transaction not found.' };
+  }
+  const remaining = getNetAmount(target);
+  if (remaining <= 0) {
+    return { ok: false, state, refund: null, error: 'Transaction is already fully refunded.' };
+  }
+  const rawAmt = Math.round(Number(amount) || 0);
+  if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+    return { ok: false, state, refund: null, error: 'Refund amount must be greater than ₹0.' };
+  }
+  const clampedAmt = Math.min(rawAmt, remaining);
+  const cleanFrom = String(from || '').trim() || 'Refund';
+  const cleanDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayISO();
+  const stamp = nowISO();
+  const refund = {
+    id: makeId('ref'),
+    amount: clampedAmt,
+    from: cleanFrom,
+    date: cleanDate,
+  };
+
+  const nextTxs = txs.map((tx) => {
+    if (tx.id !== txId) return tx;
+    return {
+      ...tx,
+      refunds: [...normalizeRefundsList(tx.refunds), refund],
+      updatedAt: stamp,
+    };
+  });
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      updatedAt: stamp,
+      transactions: nextTxs,
+    },
+    refund,
+  };
+}
+
+export function deleteTransactionRefund(state, txId, refundId) {
+  const txs = state.transactions || [];
+  const target = txs.find((t) => t.id === txId);
+  if (!target) return state;
+  const prevRefunds = normalizeRefundsList(target.refunds);
+  const nextRefunds = prevRefunds.filter((r) => r.id !== refundId);
+  if (nextRefunds.length === prevRefunds.length) return state;
+  const stamp = nowISO();
+
+  const nextTxs = txs.map((tx) => {
+    if (tx.id !== txId) return tx;
+    return {
+      ...tx,
+      refunds: nextRefunds,
+      updatedAt: stamp,
+    };
+  });
+
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id: refundId, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    transactions: nextTxs,
+  };
+}
+
 export function addTransaction(state, tx) {
   const amount = Math.round(Number(tx?.amount) || 0);
   if (amount <= 0) return state;
@@ -738,6 +845,7 @@ export function addTransaction(state, tx) {
   const tags = unsorted && !rawTags.includes('#unsorted') ? ['#unsorted', ...rawTags] : rawTags;
   const upiRef = typeof tx?.upiRef === 'string' && tx.upiRef.trim() ? tx.upiRef.trim() : null;
   const source = TX_SOURCES.includes(tx?.source) ? tx.source : 'manual';
+  const refunds = normalizeRefundsList(tx?.refunds);
   const stamp = nowISO();
 
   const entry = {
@@ -750,6 +858,7 @@ export function addTransaction(state, tx) {
     upiRef,
     source,
     unsorted,
+    refunds,
     createdAt: Number(tx?.createdAt) || Date.now(),
     updatedAt: typeof tx?.updatedAt === 'string' ? tx.updatedAt : stamp,
   };
@@ -787,6 +896,7 @@ export function updateTransaction(state, id, patch) {
       patch.source !== undefined && TX_SOURCES.includes(patch.source)
         ? patch.source
         : tx.source || 'manual';
+    const refunds = patch.refunds !== undefined ? normalizeRefundsList(patch.refunds) : normalizeRefundsList(tx.refunds);
     return {
       ...tx,
       amount: amount > 0 ? amount : tx.amount,
@@ -797,6 +907,7 @@ export function updateTransaction(state, id, patch) {
       unsorted,
       upiRef,
       source,
+      refunds,
       updatedAt: stamp,
     };
   });
@@ -1157,14 +1268,17 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
   const spentByBucket = Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
   const countByBucket = Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
   let totalSpent = 0;
+  let totalRefunded = 0;
 
   for (const tx of monthTxs) {
-    const amt = Number(tx.amount) || 0;
+    const netAmt = getNetAmount(tx);
+    const refAmt = Math.min(Math.round(Number(tx.amount) || 0), getRefundedTotal(tx));
     if (spentByBucket[tx.bucketId] !== undefined) {
-      spentByBucket[tx.bucketId] += amt;
+      spentByBucket[tx.bucketId] += netAmt;
       countByBucket[tx.bucketId] += 1;
     }
-    totalSpent += amt;
+    totalSpent += netAmt;
+    totalRefunded += refAmt;
   }
 
   const bucketStats = BUCKETS.map((b) => {
@@ -1234,11 +1348,40 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     weekAnchor = new Date(y, m - 1, 1);
   }
 
-  // Strictly Daily Routines ÷ days left (Party Routine never inflates weekday safe-to-spend)
-  const safeToSpendToday =
+  // Unlogged active subscriptions reserve funds out of remaining daily-routine pacing
+  const unloggedSubsTotal = (state.subscriptions || [])
+    .filter((s) => s && s.active !== false && s.lastLoggedMonth !== monthKey)
+    .reduce((sum, s) => sum + Math.max(0, Math.round(Number(s.amount) || 0)), 0);
+
+  // Strictly Daily Routines (minus unlogged active subs) ÷ days left
+  const safeToSpendExact =
     monthKey < refMonth
       ? 0
-      : Math.max(0, Math.round(dailyRoutineRemaining / Math.max(1, daysRemaining)));
+      : Math.max(0, Math.round((dailyRoutineRemaining - unloggedSubsTotal) / Math.max(1, daysRemaining)));
+  const safeToSpendRounded = Math.round(safeToSpendExact / 50) * 50;
+  const safeToSpendToday = safeToSpendExact;
+
+  // Copilot-style cumulative pacing curve (day 1..currentDay)
+  const campusIdSet = new Set(CAMPUS_IDS);
+  const routineSpendByDay = new Float64Array(daysInMonth + 1);
+  for (const tx of monthTxs) {
+    if (!campusIdSet.has(tx.bucketId)) continue;
+    const dom = Number(tx.date.slice(8, 10));
+    if (dom >= 1 && dom <= daysInMonth) {
+      routineSpendByDay[dom] += getNetAmount(tx);
+    }
+  }
+  const currentDay = monthKey < refMonth ? daysInMonth : monthKey > refMonth ? 0 : ref.getDate();
+  const pacingSeries = [];
+  let cumActual = 0;
+  for (let day = 1; day <= currentDay; day += 1) {
+    cumActual += routineSpendByDay[day];
+    pacingSeries.push({
+      day,
+      actual: Math.round(cumActual),
+      ideal: Math.round((dailyRoutineCap * day) / Math.max(1, daysInMonth)),
+    });
+  }
 
   const perDayFor = (rem) =>
     monthKey < refMonth ? 0 : Math.max(0, Math.round(rem / Math.max(1, daysRemaining)));
@@ -1305,7 +1448,6 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
   // Weekly campus safe-spend pace
   const weekBounds = getWeekBounds(weekAnchor);
   const weekDaySet = new Set(weekBounds.days);
-  const campusIdSet = new Set(CAMPUS_IDS);
   const discretionaryIdSet = new Set(DISCRETIONARY_IDS);
   const weeklyTarget = getWeeklyCampusTarget(allowance, caps);
 
@@ -1313,7 +1455,7 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
   const dailyTotals = Object.fromEntries(weekBounds.days.map((d) => [d, { spent: 0, discretionarySpent: 0 }]));
 
   for (const tx of state.transactions || []) {
-    const amt = Number(tx.amount) || 0;
+    const amt = getNetAmount(tx);
     if (weekDaySet.has(tx.date)) {
       if (campusIdSet.has(tx.bucketId)) {
         weeklyCampusSpent += amt;
@@ -1377,7 +1519,7 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     for (const tx of monthTxs) {
       const dom = Number(tx.date.slice(8, 10));
       if (dom >= wr.start && dom <= wr.end) {
-        const amt = Number(tx.amount) || 0;
+        const amt = getNetAmount(tx);
         spent += amt;
         if (campusIdSet.has(tx.bucketId)) campusSpent += amt;
       }
@@ -1394,10 +1536,10 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     };
   });
 
-  // Tag leak breakdown
+  // Tag leak breakdown (net of refunds)
   const tagMap = new Map();
   for (const tx of monthTxs) {
-    const amt = Number(tx.amount) || 0;
+    const amt = getNetAmount(tx);
     for (const rawTag of tx.tags || []) {
       const tag = normalizeTag(rawTag);
       if (!tag) continue;
@@ -1426,12 +1568,35 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     0
   );
 
+  // Monarch-style 5-node cash flow Sankey (strictly sums to allowance when outflow <= allowance)
+  const sankeyRingFenced = (spentByBucket.protein || 0) + savedWishlist + savedBuffer;
+  const sankeyFood = (spentByBucket.campus || 0) + (spentByBucket.sda || 0);
+  const sankeyParties = spentByBucket.parties || 0;
+  const sankeyEssentials = otherSpent;
+  const sankeyOutflow = sankeyRingFenced + sankeyFood + sankeyParties + sankeyEssentials;
+  const sankeySurplus = Math.max(0, allowance - sankeyOutflow);
+  const sankeyOverspent = Math.max(0, sankeyOutflow - allowance);
+  const pctOf = (amt) => (allowance > 0 ? Math.round((amt / allowance) * 100) : 0);
+
+  const sankeyFlow = {
+    totalInflow: allowance,
+    overspent: sankeyOverspent,
+    nodes: [
+      { id: 'ringfenced', label: 'Ring-Fenced', amount: sankeyRingFenced, pct: pctOf(sankeyRingFenced), colorKey: 'sage' },
+      { id: 'food', label: 'Food & Mess', amount: sankeyFood, pct: pctOf(sankeyFood), colorKey: 'ink' },
+      { id: 'parties', label: 'Parties & Out', amount: sankeyParties, pct: pctOf(sankeyParties), colorKey: 'terracotta' },
+      { id: 'essentials', label: 'Auto & Essentials', amount: sankeyEssentials, pct: pctOf(sankeyEssentials), colorKey: 'amber' },
+      { id: 'surplus', label: 'Surplus', amount: sankeySurplus, pct: pctOf(sankeySurplus), colorKey: 'muted' },
+    ],
+  };
+
   return {
     allowance,
     caps,
     monthTxs,
     bucketStats,
     totalSpent,
+    totalRefunded,
     totalCap,
     totalRemaining: totalCap - totalSpent,
     ringFenceTotal,
@@ -1443,6 +1608,11 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     weeklyBars,
     tagBreakdown,
     safeToSpendToday,
+    safeToSpendExact,
+    safeToSpendRounded,
+    unloggedSubsTotal,
+    pacingSeries,
+    sankeyFlow,
     dailyRoutineCap,
     dailyRoutineSpent,
     dailyRoutineRemaining,
@@ -1537,16 +1707,30 @@ export function mergeStates(localState, remoteState) {
   const deletedIds = capDeletedIds([...(local.deletedIds || []), ...(remote.deletedIds || [])]);
   const deletedMap = new Map(deletedIds.map((d) => [d.id, d]));
 
-  // Union transactions by id with tombstone + newer updatedAt win
+  // Union transactions by id with tombstone + newer updatedAt win + tombstone-aware refund union
   const txMap = new Map();
+  const mergeRefunds = (a, b) => {
+    const rMap = new Map();
+    for (const r of [...normalizeRefundsList(a), ...normalizeRefundsList(b)]) {
+      if (deletedMap.has(r.id)) continue; // deleted refund never resurrects
+      if (!rMap.has(r.id)) rMap.set(r.id, r);
+    }
+    return Array.from(rMap.values());
+  };
   const applyTx = (tx) => {
     if (!tx || !tx.id) return;
     const del = deletedMap.get(tx.id);
     if (del && tsOf(del.deletedAt) > tsOf(tx.updatedAt)) return;
     const existing = txMap.get(tx.id);
-    if (!existing || tsOf(tx.updatedAt) > tsOf(existing.updatedAt)) {
-      txMap.set(tx.id, tx);
+    if (!existing) {
+      txMap.set(tx.id, { ...tx, refunds: mergeRefunds(tx.refunds, []) });
+      return;
     }
+    const winner = tsOf(tx.updatedAt) > tsOf(existing.updatedAt) ? tx : existing;
+    txMap.set(tx.id, {
+      ...winner,
+      refunds: mergeRefunds(existing.refunds, tx.refunds),
+    });
   };
   for (const tx of local.transactions || []) applyTx(tx);
   for (const tx of remote.transactions || []) applyTx(tx);
@@ -1562,9 +1746,11 @@ export function mergeStates(localState, remoteState) {
   const primary = tsOf(remote.updatedAt) > tsOf(local.updatedAt) ? remote : local;
 
   return {
-    version: 5,
+    version: 7,
     allowance: primary.allowance,
     theme: primary.theme,
+    // Keep privacyMode strictly device-local so sync never flips another device's blur state
+    privacyMode: Boolean(local.privacyMode),
     activeMonth: primary.activeMonth,
     isSampleData: Boolean(local.isSampleData && remote.isSampleData),
     parentsCoverProtein: Boolean(primary.parentsCoverProtein),
@@ -1645,6 +1831,7 @@ export function validateAndNormalizeState(parsed) {
       upiRef,
       source,
       unsorted: Boolean(tx.unsorted),
+      refunds: normalizeRefundsList(tx.refunds),
       createdAt,
       updatedAt: txUpdatedAt,
     };
@@ -1783,9 +1970,10 @@ export function validateAndNormalizeState(parsed) {
   }
 
   return {
-    version: 5,
+    version: 7,
     allowance,
     theme,
+    privacyMode: Boolean(parsed.privacyMode),
     activeMonth,
     isSampleData: Boolean(parsed.isSampleData),
     parentsCoverProtein: Boolean(parsed.parentsCoverProtein),

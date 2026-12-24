@@ -7,16 +7,21 @@
 :root {
   color-scheme: light;
 
-  /* Light Mode — Warm Paper */
-  --bg: #FAF9F6;
+  /* Centralized Tokens (Ref 13 — Wise Design) · Warm Paper Light */
+  --canvas: #FAF9F6;
   --surface: #FFFFFF;
   --surface-2: #F3F1EC;
   --border: #E5E3DC;
   --border-strong: #D6D3CB;
   --ink: #141413;
   --muted: #6B6A66;
+  --accent: #2F5D50;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --num-font: var(--font-sans);
 
-  --sage: #2F5D50;
+  /* Backward-compatible v1–v6 aliases */
+  --bg: var(--canvas);
+  --sage: var(--accent);
   --sage-soft: rgba(47, 93, 80, 0.11);
   --terracotta: #B5543A;
   --terracotta-soft: rgba(181, 84, 58, 0.11);
@@ -35,8 +40,6 @@
   --chart-bar-active: #141413;
   --chart-guide: #8E8D89;
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
-
   --radius-card: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
@@ -52,8 +55,11 @@
   --tap: 44px;
   --shell-max: 460px;
 
+  /* Interruptible Motion Budget (Ref 06 — Rauno Freiberg, <=200ms) */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-fast: 120ms var(--ease-out);
+  --motion-base: 160ms var(--ease-out);
 
   --shadow-dock: 0 4px 20px rgba(20, 20, 19, 0.08);
   --shadow-sheet: 0 -8px 36px rgba(20, 20, 19, 0.14);
@@ -67,15 +73,17 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --bg: #0B0B0C;
+    --canvas: #0B0B0C;
+    --bg: var(--canvas);
     --surface: #161618;
     --surface-2: #1E1E21;
     --border: #2A2A2E;
     --border-strong: #3A3A40;
     --ink: #F5F4F0;
     --muted: #8E8D89;
+    --accent: #4E9A84;
 
-    --sage: #4E9A84;
+    --sage: var(--accent);
     --sage-soft: rgba(78, 154, 132, 0.16);
     --terracotta: #D97757;
     --terracotta-soft: rgba(217, 119, 87, 0.16);
@@ -102,15 +110,17 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #0B0B0C;
+  --canvas: #0B0B0C;
+  --bg: var(--canvas);
   --surface: #161618;
   --surface-2: #1E1E21;
   --border: #2A2A2E;
   --border-strong: #3A3A40;
   --ink: #F5F4F0;
   --muted: #8E8D89;
+  --accent: #4E9A84;
 
-  --sage: #4E9A84;
+  --sage: var(--accent);
   --sage-soft: rgba(78, 154, 132, 0.16);
   --terracotta: #D97757;
   --terracotta-soft: rgba(217, 119, 87, 0.16);
@@ -467,7 +477,7 @@ ol {
   font-weight: 600;
   letter-spacing: -0.005em;
   line-height: 1;
-  transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s var(--ease-out);
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), transform 0.12s var(--ease-out);
 }
 
 .tab-btn svg {
@@ -1110,10 +1120,12 @@ ol {
 }
 
 .check-amount {
+  font-family: var(--num-font);
   font-size: 13.5px;
   font-weight: 650;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1180,10 +1192,12 @@ ol {
 }
 
 .bucket-nums {
+  font-family: var(--num-font);
   font-size: 12.5px;
   font-weight: 650;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1547,10 +1561,12 @@ ol {
 }
 
 .tx-amount {
+  font-family: var(--num-font);
   font-size: 14px;
   font-weight: 650;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
   flex-shrink: 0;
   letter-spacing: -0.01em;
@@ -1871,7 +1887,7 @@ ol {
   pointer-events: auto;
   opacity: 0;
   transform: translateY(10px) scale(0.97);
-  transition: opacity 0.2s var(--ease-out), transform 0.24s var(--ease-out);
+  transition: opacity 0.16s var(--ease-out), transform 0.18s var(--ease-out);
 }
 
 .toast.show {
@@ -2075,7 +2091,7 @@ ol {
 
 @media (prefers-reduced-motion: no-preference) {
   .view.active {
-    animation: viewFadeIn 0.22s var(--ease-out);
+    animation: viewFadeIn 0.16s var(--ease-out);
   }
 
   @keyframes viewFadeIn {
@@ -2518,10 +2534,12 @@ ol {
 }
 
 .sub-amount {
+  font-family: var(--num-font);
   font-size: 13.5px;
   font-weight: 650;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -4058,7 +4076,7 @@ ol {
   .zen-routines-drawer.open,
   .zen-more-drawer.open,
   .zen-pulse-body.open {
-    animation: zenReveal 0.2s var(--ease-out);
+    animation: zenReveal 0.18s var(--ease-out);
   }
 
   @keyframes zenReveal {
@@ -4074,15 +4092,314 @@ ol {
 
   .zen-month-btn:active,
   .zen-icon-btn:active,
-  .zen-cta-log:active:not(:disabled),
-  .zen-cta-pay:active,
   .zen-footer-note:active {
     transform: scale(0.98);
   }
 
-  .zen-b-btn:active {
+  /* Ref 06 — Crisp <=180ms tactile press scale on keypad, pills & primary targets */
+  .zen-b-btn:active,
+  .kp-btn:active:not(:disabled),
+  .bracket-btn:active:not(:disabled),
+  .pill:active,
+  .kp-tab:active,
+  .triage-b-pill:active,
+  .pay-app-btn:active,
+  .zen-cat-btn:active,
+  .zen-cta-log:active:not(:disabled),
+  .zen-cta-pay:active,
+  .btn-primary:active:not(:disabled),
+  .fab-add:active,
+  .privacy-toggle:active {
     transform: scale(0.96);
   }
+}
+
+/* ==========================================================================
+   v7 Craft Edition — Wise Tokens, Interruptible Motion, Digit Roll,
+                      Hero Pacing Curve, Refund Netting, Sankey & Privacy Eye
+   ========================================================================== */
+
+/* Ref 06 — Damped shake feedback for empty/invalid amount submit (180ms) */
+@keyframes zenShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-3px); }
+  90% { transform: translateX(2px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .zen-shake {
+    animation: zenShake 180ms var(--ease-out);
+  }
+}
+
+/* Ref 04 — Benji Taylor / Family Tabular Digit-Roll Display (200ms) */
+.digit-roll-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  font-family: var(--num-font);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  overflow: hidden;
+}
+
+.digit-slot {
+  display: inline-block;
+  position: relative;
+  line-height: inherit;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .digit-enter {
+    animation: digitRollIn 200ms var(--ease-out) both;
+  }
+
+  @keyframes digitRollIn {
+    from {
+      opacity: 0;
+      transform: translateY(40%);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+/* Ref 01 — Copilot Money Calm Hero Pacing Curve */
+.zen-pace-wrap {
+  width: 100%;
+  max-width: 220px;
+  margin: 10px auto 8px;
+}
+
+.zen-pace-svg {
+  width: 100%;
+  height: 36px;
+  display: block;
+  overflow: visible;
+}
+
+.pace-ideal {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace-actual {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace-actual.is-sage {
+  stroke: var(--sage);
+}
+
+.pace-actual.is-amber {
+  stroke: var(--amber);
+}
+
+.pace-actual.is-terracotta {
+  stroke: var(--terracotta);
+}
+
+.pace-dot {
+  fill: var(--ink);
+  stroke: var(--canvas);
+  stroke-width: 2;
+}
+
+.pace-dot.is-sage {
+  fill: var(--sage);
+}
+
+.pace-dot.is-amber {
+  fill: var(--amber);
+}
+
+.pace-dot.is-terracotta {
+  fill: var(--terracotta);
+}
+
+/* Ref 08 — Fold Money Refund / Repayment Netting UI */
+.refund-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--sage-soft);
+  color: var(--sage);
+  font-family: var(--num-font);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tx-amount-sub {
+  display: block;
+  font-family: var(--num-font);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: line-through;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  margin-top: 1px;
+}
+
+.refund-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.refund-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.refund-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+
+.refund-form {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.refund-form .input {
+  min-height: 36px;
+  padding: 6px 9px;
+  font-size: 13px;
+  background: var(--surface);
+}
+
+.refund-form .btn {
+  min-height: 36px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+/* Ref 11 — Monarch Money Cash Flow Sankey Card + Privacy Eye */
+.sankey-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sankey-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.sankey-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.sankey-ribbon {
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.sankey-ribbon.is-dimmed {
+  opacity: 0.18;
+}
+
+.sankey-ribbon.is-active {
+  opacity: 0.96;
+}
+
+.sankey-detail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sankey-detail strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.privacy-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.privacy-toggle:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.privacy-toggle[aria-pressed="true"],
+.privacy-toggle.active {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.privacy-val {
+  transition: filter 160ms ease-out;
+}
+
+[data-privacy="true"] .privacy-val {
+  filter: blur(6.5px);
+  transition: filter 160ms ease-out;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

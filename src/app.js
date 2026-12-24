@@ -47,6 +47,10 @@ import {
   setPendingPayment,
   confirmPendingPayment,
   cancelPendingPayment,
+  getRefundedTotal,
+  getNetAmount,
+  addTransactionRefund,
+  deleteTransactionRefund,
   computeMonthMetrics,
   performMonthEndRollover,
 } from './model.js';
@@ -94,6 +98,8 @@ import {
   renderDailySpendChart,
   renderWeeklySpendChart,
   renderTagLeakBars,
+  renderHeroPacingCurve,
+  renderCashFlowSankey,
 } from './charts.js';
 
 // ============================================================================
@@ -223,6 +229,8 @@ const ui = {
   zenRoutinesOpen: false,
   zenMoreOpen: false,
   zenPulseOpen: false,
+  activeSankeyNode: null,
+  prevPadAmtStr: '',
   chartMode: 'daily',
   activeDayIdx: -1,
   activeWeekIdx: -1,
@@ -282,6 +290,41 @@ if (fabAdd) {
 // Theme, Persistence, Sync Helpers & Toast
 // ============================================================================
 
+function applyPrivacyMode() {
+  const appEl = document.getElementById('app');
+  if (!appEl) return;
+  if (state.privacyMode) {
+    appEl.setAttribute('data-privacy', 'true');
+  } else {
+    appEl.removeAttribute('data-privacy');
+  }
+}
+
+function renderDigitRoll(str, prevStr = '') {
+  const chars = Array.from(String(str));
+  const prevChars = Array.from(String(prevStr));
+  return `<span class="digit-roll-wrap">${chars.map((ch, idx) => {
+    const fromRight = chars.length - idx;
+    const prevIdx = prevChars.length - fromRight;
+    const changed = prevStr !== '' && (prevIdx < 0 || prevChars[prevIdx] !== ch);
+    return `<span class="digit-slot${changed ? ' digit-enter' : ''}">${esc(ch)}</span>`;
+  }).join('')}</span>`;
+}
+
+function triggerPadShake() {
+  const el = document.querySelector('.zen-pad-display');
+  if (!el) return;
+  el.classList.remove('zen-shake');
+  void el.offsetWidth;
+  el.classList.add('zen-shake');
+  setTimeout(() => { el.classList.remove('zen-shake'); }, 220);
+}
+
+function renderPrivacyButton() {
+  const on = Boolean(state.privacyMode);
+  return `<button type="button" class="privacy-toggle${on ? ' active' : ''}" data-action="toggle-privacy" aria-pressed="${on}" aria-label="${on ? 'Show amounts' : 'Hide amounts'}">${icon(on ? 'eye-off' : 'eye', 17)}</button>`;
+}
+
 function applyTheme(theme) {
   const mode = theme === 'light' || theme === 'dark' ? theme : 'auto';
   if (mode === 'auto') {
@@ -295,6 +338,7 @@ function applyTheme(theme) {
   if (metaTheme) metaTheme.setAttribute('content', isDark ? '#0B0B0C' : '#FAF9F6');
   const metaStatus = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
   if (metaStatus) metaStatus.setAttribute('content', isDark ? 'black-translucent' : 'default');
+  applyPrivacyMode();
 }
 
 function commitState(next) {
@@ -403,14 +447,14 @@ function syncDock() {
   });
 }
 
-function renderHeader(title, subtitle = '') {
+function renderHeader(title, subtitleHtml = '') {
   const configured = isSyncConfigured(syncCfg);
   const dotCls = configured ? syncDotClass() : 'is-local';
   return `
     <header class="topbar">
       <div class="topbar-left">
         <h1 class="topbar-title">${esc(title)}</h1>
-        ${subtitle ? `<div class="topbar-sub">${esc(subtitle)}</div>` : ''}
+        ${subtitleHtml ? `<div class="topbar-sub">${subtitleHtml}</div>` : ''}
       </div>
       <div class="topbar-actions">
         <div class="month-switcher" role="group" aria-label="Switch month">
@@ -421,7 +465,7 @@ function renderHeader(title, subtitle = '') {
         <button type="button" class="topbar-sync-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
           <span class="sync-dot ${dotCls}"></span><span>UPI</span>
         </button>
-        <button type="button" class="allowance-badge" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
+        <button type="button" class="allowance-badge privacy-val" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
       </div>
     </header>
   `;
@@ -446,11 +490,12 @@ function renderZenTopbar() {
         <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="next-month" aria-label="Next month">${icon('chevron-right', 15)}</button>
       </div>
       <div class="zen-top-actions">
+        ${renderPrivacyButton()}
         <button type="button" class="zen-icon-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
           ${icon('refresh', 17)}
           <span class="sync-dot ${dotCls}"></span>
         </button>
-        <button type="button" class="zen-icon-btn" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
+        <button type="button" class="zen-icon-btn privacy-val" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
       </div>
     </header>
   `;
@@ -536,13 +581,16 @@ function renderKeypadCard(metrics) {
   `;
 
   const amtSuffix = amt > 0 ? ` ${formatINR(amt)}` : '';
+  const padAmtStr = formatINR(amt);
+  const digitRollHtml = renderDigitRoll(padAmtStr, ui.prevPadAmtStr);
+  ui.prevPadAmtStr = padAmtStr;
 
   return `
     <div class="zen-pad" aria-label="Quick-log action pad">
       <div class="zen-cat-bar" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
       <div class="zen-pad-display">
         <div class="zen-pad-amt-row">
-          <span class="zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt">${esc(formatINR(amt))}</span>
+          <span class="zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt">${digitRollHtml}</span>
           <span id="zen-pad-clear-wrap">${amt > 0 ? `<button type="button" class="zen-pad-clear" data-action="kp-tray-clear" aria-label="Clear amount">${icon('x', 13)}</button>` : ''}</span>
         </div>
         <div class="zen-pad-note" id="zen-pad-note">${esc(noteHint)}</div>
@@ -567,25 +615,30 @@ function renderKeypadCard(metrics) {
 function renderMiniLogCard(metrics) {
   const unsortedCount = (metrics.unsortedTxs || []).length;
   const todayList = (metrics.todayTxs || []).slice(0, 3);
-  const todaySum = (metrics.todayTxs || []).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const todaySum = (metrics.todayTxs || []).reduce((s, t) => s + getNetAmount(t), 0);
 
   const rowsHtml = todayList.length
-    ? todayList.map((tx) => `
+    ? todayList.map((tx) => {
+        const netAmt = getNetAmount(tx);
+        const refAmt = getRefundedTotal(tx);
+        return `
         <button type="button" class="zen-strip-row" data-action="edit-tx" data-id="${esc(tx.id)}">
           <span class="row" style="min-width:0;gap:8px;">
             <span class="muted">${icon(bucketIconName(tx.bucketId), 15)}</span>
             <span style="font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tx.note)}</span>
             ${tx.unsorted ? `<span class="dup-badge">Unsorted</span>` : ''}
+            ${refAmt > 0 ? `<span class="refund-badge privacy-val">${icon('corner-down-left', 10)}${esc(formatINR(refAmt))}</span>` : ''}
           </span>
-          <span class="num" style="font-weight:650;flex-shrink:0;">${esc(formatINR(tx.amount))}</span>
+          <span class="num privacy-val" style="font-weight:650;flex-shrink:0;">${esc(formatINR(netAmt))}</span>
         </button>
-      `).join('')
+      `;
+      }).join('')
     : `<div class="muted" style="font-size:12px;padding:6px 0;">Nothing logged today yet.</div>`;
 
   return `
     <div class="zen-today-strip">
       <div class="zen-strip-head">
-        <span class="num">Today · ${esc(formatINR(todaySum))}</span>
+        <span class="num">Today · <span class="privacy-val">${esc(formatINR(todaySum))}</span></span>
         ${unsortedCount > 0
           ? `<button type="button" class="amber row" style="gap:3px;font-size:11px;font-weight:650;text-transform:none;letter-spacing:0;" data-action="goto-triage">${unsortedCount} Unsorted ${icon('arrow-right', 12)}</button>`
           : `<button type="button" class="muted row" style="gap:3px;font-size:11px;font-weight:600;text-transform:none;letter-spacing:0;" data-action="goto-log">Full Log ${icon('arrow-right', 12)}</button>`}
@@ -597,10 +650,16 @@ function renderMiniLogCard(metrics) {
 
 function renderToday(metrics) {
   const rs = metrics.routineSummary;
-  const safeInt = Math.round(metrics.safeToSpendToday).toLocaleString('en-IN');
+  const roundedVal = Number.isFinite(metrics.safeToSpendRounded) ? metrics.safeToSpendRounded : metrics.safeToSpendToday;
+  const exactVal = Number.isFinite(metrics.safeToSpendExact) ? metrics.safeToSpendExact : metrics.safeToSpendToday;
+  const safeInt = Math.round(roundedVal).toLocaleString('en-IN');
   const safeTone = metrics.dailyRoutineRemaining < 0 ? 'terracotta' : '';
   const weekly = metrics.weeklyCampus;
   const weeklyTone = weekly.status === 'over' ? 'is-terracotta' : weekly.status === 'watch' ? 'is-amber' : 'is-sage';
+  const latestPace = (metrics.pacingSeries || []).slice(-1)[0];
+  const paceStatus = latestPace && latestPace.ideal > 0
+    ? (latestPace.actual > latestPace.ideal * 1.05 ? 'terracotta' : latestPace.actual > latestPace.ideal * 0.9 ? 'amber' : 'sage')
+    : 'sage';
   const weeklyLabel = weekly.status === 'over' ? 'Over pace' : weekly.status === 'watch' ? 'Watch pace' : 'On pace';
   const weeklySub = weekly.remaining >= 0
     ? `${formatINR(weekly.remaining)} buffer left this week`
@@ -668,15 +727,13 @@ function renderToday(metrics) {
 
       <div class="zen-hero">
         <span class="zen-eyebrow">Safe to spend today</span>
-        <div class="zen-amount">
-          <span class="zen-cur">₹</span>
+        <div class="zen-amount privacy-val">
+          <span class="zen-cur">~₹</span>
           <span class="zen-int ${safeTone}">${esc(safeInt)}</span>
         </div>
-        <span class="zen-hairline" aria-hidden="true">
-          <span class="zen-hairline-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></span>
-        </span>
+        ${renderHeroPacingCurve(metrics.pacingSeries, paceStatus)}
         <button type="button" class="zen-whisper-btn" data-action="zen-toggle-routines" aria-expanded="${ui.zenRoutinesOpen}">
-          <span>Campus ${esc(formatINR(rs.campusMess.remaining))} · SDA ${esc(formatINR(rs.sdaFood.remaining))} · Party ~${esc(rs.partyRoutine.nightsLeft)} ${rs.partyRoutine.nightsLeft === 1 ? 'night' : 'nights'}</span>
+          <span>Campus <span class="privacy-val">${esc(formatINR(rs.campusMess.remaining))}</span> · SDA <span class="privacy-val">${esc(formatINR(rs.sdaFood.remaining))}</span> · Party ~${esc(rs.partyRoutine.nightsLeft)} ${rs.partyRoutine.nightsLeft === 1 ? 'night' : 'nights'}</span>
           ${icon(ui.zenRoutinesOpen ? 'chevron-up' : 'chevron-down', 12)}
         </button>
 
@@ -684,38 +741,41 @@ function renderToday(metrics) {
           <div class="routine-grid">
             <div class="routine-tile">
               <span class="routine-name">${esc(rs.campusMess.label)}</span>
-              <span class="routine-rem ${rs.campusMess.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.campusMess.remaining))}</span>
-              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.campusMess.perDay)))}/day left</span>
+              <span class="routine-rem privacy-val ${rs.campusMess.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.campusMess.remaining))}</span>
+              <span class="routine-sub"><span class="privacy-val">${esc(formatINR(Math.max(0, rs.campusMess.perDay)))}</span>/day left</span>
             </div>
             <div class="routine-tile">
               <span class="routine-name">${esc(rs.sdaFood.label)}</span>
-              <span class="routine-rem ${rs.sdaFood.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.sdaFood.remaining))}</span>
-              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.sdaFood.perDay)))}/day left</span>
+              <span class="routine-rem privacy-val ${rs.sdaFood.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.sdaFood.remaining))}</span>
+              <span class="routine-sub"><span class="privacy-val">${esc(formatINR(Math.max(0, rs.sdaFood.perDay)))}</span>/day left</span>
             </div>
             <div class="routine-tile">
               <span class="routine-name">${esc(rs.partyRoutine.label)}</span>
-              <span class="routine-rem ${rs.partyRoutine.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.partyRoutine.remaining))}</span>
+              <span class="routine-rem privacy-val ${rs.partyRoutine.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.partyRoutine.remaining))}</span>
               <span class="routine-sub">~${esc(rs.partyRoutine.nightsLeft)} Delhi nights</span>
             </div>
             <div class="routine-tile">
               <span class="routine-name">Auto &amp; Other</span>
-              <span class="routine-rem ${rs.dailyOther.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.dailyOther.remaining))}</span>
-              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.dailyOther.perDay)))}/day left</span>
+              <span class="routine-rem privacy-val ${rs.dailyOther.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.dailyOther.remaining))}</span>
+              <span class="routine-sub"><span class="privacy-val">${esc(formatINR(Math.max(0, rs.dailyOther.perDay)))}</span>/day left</span>
             </div>
           </div>
           <div class="grid-3">
             <div class="kpi-tile">
               <span class="kpi-label">Remaining</span>
-              <span class="kpi-val ${metrics.totalRemaining < 0 ? 'terracotta' : ''}">${esc(formatINR(metrics.totalRemaining))}</span>
+              <span class="kpi-val privacy-val ${metrics.totalRemaining < 0 ? 'terracotta' : ''}">${esc(formatINR(metrics.totalRemaining))}</span>
             </div>
             <div class="kpi-tile">
               <span class="kpi-label">Surplus</span>
-              <span class="kpi-val ${metrics.projectedMonthEndSurplus < 0 ? 'terracotta' : 'sage'}">${esc(formatINR(metrics.projectedMonthEndSurplus))}</span>
+              <span class="kpi-val privacy-val ${metrics.projectedMonthEndSurplus < 0 ? 'terracotta' : 'sage'}">${esc(formatINR(metrics.projectedMonthEndSurplus))}</span>
             </div>
             <div class="kpi-tile">
               <span class="kpi-label">Save Rate</span>
               <span class="kpi-val">${esc(metrics.savingsRate)}%</span>
             </div>
+          </div>
+          <div class="muted num" style="font-size:11px;text-align:center;margin-top:8px;">
+            Exact safe buffer: <strong class="privacy-val">${esc(formatINR(exactVal))}</strong>/day${metrics.unloggedSubsTotal > 0 ? ` · Includes <span class="privacy-val">${esc(formatINR(metrics.unloggedSubsTotal))}</span> unlogged subscriptions reserved` : ''}
           </div>
         </div>
       </div>
@@ -837,8 +897,8 @@ function renderInsights(metrics) {
     : renderWeeklySpendChart(chartWeekly, metrics.weeklyCampus.target);
 
   const tooltipHtml = ui.chartMode === 'daily'
-    ? `<span><strong>${esc(activeDay.label)} ${esc(activeDay.dayNum)}</strong> · Total ${esc(formatINR(activeDay.spent))}</span><span class="${activeDay.spent > metrics.dailySafeGuide ? 'terracotta' : 'sage'}"><strong>${esc(formatINR(activeDay.discretionarySpent))}</strong> flex</span>`
-    : `<span><strong>${esc(activeWeek.label)} (${esc(activeWeek.range)})</strong> · Campus ${esc(formatINR(activeWeek.campusSpent))}</span><span>Target <strong>${esc(formatINR(activeWeek.target))}</strong></span>`;
+    ? `<span><strong>${esc(activeDay.label)} ${esc(activeDay.dayNum)}</strong> · Total <span class="privacy-val">${esc(formatINR(activeDay.spent))}</span></span><span class="${activeDay.spent > metrics.dailySafeGuide ? 'terracotta' : 'sage'}"><strong class="privacy-val">${esc(formatINR(activeDay.discretionarySpent))}</strong> flex</span>`
+    : `<span><strong>${esc(activeWeek.label)} (${esc(activeWeek.range)})</strong> · Campus <span class="privacy-val">${esc(formatINR(activeWeek.campusSpent))}</span></span><span>Target <strong class="privacy-val">${esc(formatINR(activeWeek.target))}</strong></span>`;
 
   const bucketStatsForBar = metrics.bucketStats.map((b) => ({
     ...b,
@@ -871,7 +931,7 @@ function renderInsights(metrics) {
         <span class="bucket-main">
           <span class="bucket-top">
             <span class="bucket-name">${esc(b.shortName)}</span>
-            <span class="bucket-nums">${esc(formatINR(b.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(b.cap))}</span></span>
+            <span class="bucket-nums privacy-val">${esc(formatINR(b.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(b.cap))}</span></span>
           </span>
           <span class="progress-track thin">
             <span class="progress-fill ${tone}" style="width:${clampPct(b.pct)}%;"></span>
@@ -885,9 +945,27 @@ function renderInsights(metrics) {
     `;
   }).join('');
 
+  const sankey = metrics.sankeyFlow || { totalInflow: metrics.allowance, nodes: [] };
+  const activeNode = (sankey.nodes || []).find((n) => n.id === ui.activeSankeyNode) || null;
+  const sankeyDetailHtml = activeNode
+    ? `<span><strong>${esc(activeNode.label)}</strong> · ${Math.round(Number(activeNode.pct) || 0)}% of allowance</span><strong class="privacy-val">${esc(formatINR(activeNode.amount))}</strong>`
+    : `<span>Tap any ribbon to spotlight flow</span><span class="num">${metrics.totalRefunded > 0 ? `Refunded <strong class="sage privacy-val">${esc(formatINR(metrics.totalRefunded))}</strong>` : `<span class="privacy-val">${esc(formatINR(sankey.totalInflow))}</span> total`}</span>`;
+
   return `
     <section class="view active" data-view="insights">
-      ${renderHeader('Insights', `${formatINR(metrics.totalSpent)} spent this month`)}
+      ${renderHeader('Insights', `<span class="privacy-val">${esc(formatINR(metrics.totalSpent))}</span> net spent this month`)}
+
+      <div class="sankey-card">
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <div class="card-title">Monthly Money Flow</div>
+            <div class="muted" style="font-size:12px;">Where your allowance flows this month</div>
+          </div>
+          ${renderPrivacyButton()}
+        </div>
+        ${renderCashFlowSankey(sankey, ui.activeSankeyNode, Boolean(state.privacyMode))}
+        <div class="sankey-detail">${sankeyDetailHtml}</div>
+      </div>
 
       <div class="card">
         <div class="card-header" style="margin-bottom:10px;">
@@ -912,7 +990,7 @@ function renderInsights(metrics) {
             <div class="card-title">Category Breakdown</div>
             <div class="muted" style="font-size:12px;">10 IITD buckets · tap to filter Log</div>
           </div>
-          <span class="eyebrow num">${esc(formatINR(metrics.totalCap))}</span>
+          <span class="eyebrow num privacy-val">${esc(formatINR(metrics.totalCap))}</span>
         </div>
         ${renderStackedCategoryBar(bucketStatsForBar)}
         ${catLegendHtml ? `<div class="cat-legend">${catLegendHtml}</div>` : ''}
@@ -1293,16 +1371,18 @@ function renderLedgerGroups(txs) {
     groups.get(tx.date).push(tx);
   }
   return Array.from(groups.entries()).map(([date, list]) => {
-    const daySum = list.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const daySum = list.reduce((s, t) => s + getNetAmount(t), 0);
     return `
       <div class="tx-group">
         <div class="tx-date-head">
           <span>${esc(formatDateHeader(date))}</span>
-          <span>${esc(formatINR(daySum))}</span>
+          <span class="privacy-val">${esc(formatINR(daySum))}</span>
         </div>
         <div class="tx-list">
           ${list.map((tx) => {
             const b = BUCKET_MAP[tx.bucketId];
+            const netAmt = getNetAmount(tx);
+            const refAmt = getRefundedTotal(tx);
             const tagsHtml = (tx.tags || []).slice(0, 3).map((t) => `<span class="tx-tag">${esc(t)}</span>`).join('');
             return `
               <button type="button" class="tx-row" data-action="edit-tx" data-id="${esc(tx.id)}">
@@ -1312,10 +1392,14 @@ function renderLedgerGroups(txs) {
                   <span class="tx-meta">
                     <span>${esc(b ? b.shortName : tx.bucketId)}</span>
                     ${tx.unsorted ? `<span class="dup-badge">Unsorted</span>` : ''}
+                    ${refAmt > 0 ? `<span class="refund-badge privacy-val">${icon('corner-down-left', 10)}${esc(formatINR(refAmt))} back</span>` : ''}
                     ${tagsHtml ? `<span class="tx-tags">${tagsHtml}</span>` : ''}
                   </span>
                 </span>
-                <span class="tx-amount">${esc(formatINR(tx.amount))}</span>
+                <span style="display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0;">
+                  <span class="tx-amount privacy-val">${esc(formatINR(netAmt))}</span>
+                  ${refAmt > 0 ? `<span class="tx-amount-sub privacy-val">${esc(formatINR(tx.amount))}</span>` : ''}
+                </span>
               </button>
             `;
           }).join('')}
@@ -1359,7 +1443,7 @@ function renderLog(metrics) {
 
   return `
     <section class="view active" data-view="log">
-      ${renderHeader('Log', `${metrics.monthTxs.length} entries · ${formatINR(metrics.totalSpent)}`)}
+      ${renderHeader('Log', `${metrics.monthTxs.length} entries · <span class="privacy-val">${esc(formatINR(metrics.totalSpent))}</span>`)}
 
       ${renderTriageCard(metrics)}
 
@@ -1984,6 +2068,47 @@ function renderSheet() {
         <label class="field-label" for="tx-date">Date</label>
         <input id="tx-date" type="date" class="input num" value="${esc(s.date)}">
       </div>
+
+      ${isEdit ? (() => {
+        const liveTx = (state.transactions || []).find((t) => t.id === s.editId);
+        const refunds = Array.isArray(liveTx?.refunds) ? liveTx.refunds : [];
+        const refundedSum = liveTx ? getRefundedTotal(liveTx) : 0;
+        const grossAmt = liveTx ? Math.round(Number(liveTx.amount) || 0) : amtNum;
+        const netLeft = Math.max(0, grossAmt - refundedSum);
+        return `
+          <div class="refund-section">
+            <div class="row-between">
+              <span class="field-label" style="margin:0;">Repayments &amp; Refunds</span>
+              <span class="muted num" style="font-size:11px;">
+                <span class="privacy-val">${esc(formatINR(grossAmt))}</span> − <span class="sage privacy-val">${esc(formatINR(refundedSum))}</span> = <strong class="ink privacy-val">${esc(formatINR(netLeft))}</strong>
+              </span>
+            </div>
+            ${refunds.length ? `
+              <div>
+                ${refunds.map((ref) => `
+                  <div class="refund-row">
+                    <div style="min-width:0;">
+                      <strong style="font-size:12.5px;">${esc(ref.from || 'Refund')}</strong>
+                      <span class="muted num" style="font-size:11px;"> · ${esc(ref.date || '')}</span>
+                    </div>
+                    <div class="row" style="gap:6px;flex-shrink:0;">
+                      <span class="sage num privacy-val" style="font-weight:650;">+${esc(formatINR(ref.amount))}</span>
+                      <button type="button" class="icon-btn" style="min-width:28px;min-height:28px;width:28px;height:28px;" data-action="refund-delete" data-tx-id="${esc(s.editId)}" data-refund-id="${esc(ref.id)}" aria-label="Remove refund from ${esc(ref.from || 'Refund')}">${icon('trash', 13)}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div class="muted" style="font-size:11.5px;">Split back by friends or Swiggy refund? Link it to net your true spend.</div>`}
+            ${netLeft > 0 ? `
+              <div class="refund-form">
+                <input id="refund-amt-input" type="number" inputmode="numeric" min="1" max="${netLeft}" class="input num" placeholder="₹ amt" value="">
+                <input id="refund-from-input" type="text" class="input" placeholder="From (e.g. Kabir / Swiggy)" value="" autocomplete="off">
+                <button type="button" class="btn btn-primary btn-sm" data-action="refund-add" data-tx-id="${esc(s.editId)}">Link</button>
+              </div>
+            ` : `<div class="sage" style="font-size:11.5px;font-weight:600;">Fully reimbursed (net ₹0).</div>`}
+          </div>
+        `;
+      })() : ''}
     </div>
     <div class="sheet-footer">
       <button type="button" id="sheet-cta-btn" class="btn btn-primary btn-block" data-action="save-tx">${esc(ctaLabel)}</button>
@@ -2008,7 +2133,9 @@ function syncKeypadTrayLive() {
   const section = getActiveKeypadSection();
   const amtEl = document.getElementById('zen-pad-amt');
   if (amtEl) {
-    amtEl.textContent = formatINR(amt);
+    const padAmtStr = formatINR(amt);
+    amtEl.innerHTML = renderDigitRoll(padAmtStr, ui.prevPadAmtStr);
+    ui.prevPadAmtStr = padAmtStr;
     amtEl.classList.toggle('is-zero', amt === 0);
   }
   const clearWrap = document.getElementById('zen-pad-clear-wrap');
@@ -2226,11 +2353,64 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  const sankeyNodeEl = e.target.closest('[data-sankey-node]');
+  if (sankeyNodeEl) {
+    const nodeId = sankeyNodeEl.dataset.sankeyNode;
+    ui.activeSankeyNode = ui.activeSankeyNode === nodeId ? null : nodeId;
+    render();
+    return;
+  }
+
   const actionEl = e.target.closest('[data-action]');
   if (!actionEl) return;
   const action = actionEl.dataset.action;
 
   switch (action) {
+    case 'toggle-privacy': {
+      state = { ...state, privacyMode: !state.privacyMode };
+      saveState(state);
+      applyPrivacyMode();
+      render();
+      break;
+    }
+
+    case 'refund-add': {
+      const txId = actionEl.dataset.txId;
+      const amtVal = Math.round(Number(document.getElementById('refund-amt-input')?.value) || 0);
+      const fromVal = (document.getElementById('refund-from-input')?.value || '').trim() || 'Refund';
+      if (amtVal <= 0) {
+        showToast('Enter a valid refund amount');
+        return;
+      }
+      const res = addTransactionRefund(state, txId, { amount: amtVal, from: fromVal, date: todayISO() });
+      if (!res.ok) {
+        showToast(res.error || 'Could not add refund');
+        return;
+      }
+      commitState(res.state);
+      renderSheet();
+      render();
+      scheduleCloudPush();
+      showToast(`Linked ${formatINR(res.refund.amount)} back from ${res.refund.from}`);
+      break;
+    }
+
+    case 'refund-delete': {
+      const txId = actionEl.dataset.txId;
+      const refundId = actionEl.dataset.refundId;
+      const prev = cloneState(state);
+      commitState(deleteTransactionRefund(state, txId, refundId));
+      renderSheet();
+      render();
+      scheduleCloudPush();
+      showToast('Refund removed', () => {
+        commitState(prev);
+        if (ui.sheet?.type === 'tx') renderSheet();
+        render();
+      });
+      break;
+    }
+
     case 'toast-undo': {
       const fn = ui.lastUndo;
       ui.lastUndo = null;
@@ -2566,7 +2746,8 @@ document.addEventListener('click', async (e) => {
 
     case 'kp-tray-log': {
       if (ui.kpTrayTotal <= 0) {
-        openNewTxSheet();
+        triggerPadShake();
+        showToast('Tap +₹50 / +₹20 or pick a preset');
         return;
       }
       const section = getActiveKeypadSection();

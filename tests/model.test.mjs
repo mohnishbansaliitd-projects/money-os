@@ -13,6 +13,7 @@ import {
   addParentAskItem,
   addSubscription,
   addTransaction,
+  addTransactionRefund,
   cancelPendingPayment,
   computeMonthMetrics,
   confirmPendingPayment,
@@ -23,11 +24,14 @@ import {
   deleteSavedPayee,
   deleteSubscription,
   deleteTransaction,
+  deleteTransactionRefund,
   ensureMonth,
   formatINR,
   formatMonthLabel,
   formatParentsWhatsAppList,
   getBucketCaps,
+  getNetAmount,
+  getRefundedTotal,
   getRingFenceTotal,
   getWeekBounds,
   getWeeklyCampusTarget,
@@ -915,4 +919,103 @@ test('v5 savedPayees safety, pendingPayment confirm/cancel, and mergeStates tomb
   assert.deepEqual(merged.savedPayees.map((p) => p.id).sort(), ['p_a', 'p_b']);
   assert.equal(merged.savedPayees.find((p) => p.id === 'p_a').name, 'A Local');
   assert.equal(merged.pendingPayment.payeeName, 'Waiting Local');
+});
+
+test('v7 Fold Money refund netting, clamping, sample seed, and mergeStates refund tombstones', () => {
+  const ref = new Date(2026, 11, 24);
+  const sample = createSampleState(ref);
+  const partyTx = sample.transactions.find((t) => t.id === 'smp-12');
+  assert.ok(partyTx, 'sample Delhi Party Night tx should exist');
+  assert.equal(partyTx.refunds.length, 1);
+  assert.equal(partyTx.refunds[0].from, 'Kabir');
+  assert.equal(partyTx.refunds[0].amount, 500);
+  assert.equal(getRefundedTotal(partyTx), 500);
+  assert.equal(getNetAmount(partyTx), 1000);
+
+  const sampleMetrics = computeMonthMetrics(sample, '2026-12', ref);
+  assert.equal(sampleMetrics.totalRefunded, 500);
+  assert.equal(sampleMetrics.partyPot.spent, 1250); // (1500 - 500) + 250 Uber
+
+  // addTransactionRefund clamping & rejection checks
+  let state = createEmptyState(20000, ref);
+  state = addTransaction(state, { id: 'p-net', date: '2026-12-20', amount: 1200, bucketId: 'parties', note: 'Dinner' });
+  const badMissing = addTransactionRefund(state, 'missing-id', { amount: 100, from: 'A' });
+  assert.equal(badMissing.ok, false);
+  const badAmt = addTransactionRefund(state, 'p-net', { amount: 0, from: 'A' });
+  assert.equal(badAmt.ok, false);
+
+  const r1 = addTransactionRefund(state, 'p-net', { amount: 400, from: 'Rohan', date: '2026-12-21' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.refund.amount, 400);
+  state = r1.state;
+
+  // Attempt refund exceeding remaining ₹800 -> clamps cleanly to ₹800
+  const r2 = addTransactionRefund(state, 'p-net', { amount: 5000, from: 'Dev', date: '2026-12-22' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.refund.amount, 800);
+  state = r2.state;
+  assert.equal(getNetAmount(state.transactions[0]), 0);
+
+  // Fully refunded -> further refund rejected
+  const r3 = addTransactionRefund(state, 'p-net', { amount: 100, from: 'Late' });
+  assert.equal(r3.ok, false);
+
+  // Delete refund adds tombstone; mergeStates MUST NOT resurrect deleted refund while keeping live refunds
+  const deletedRefundId = r1.refund.id;
+  const keptRefundId = r2.refund.id;
+  const remoteSnapshot = JSON.parse(JSON.stringify(state)); // still has both r1 and r2
+  const localAfterDel = deleteTransactionRefund(state, 'p-net', deletedRefundId);
+  assert.equal(getRefundedTotal(localAfterDel.transactions[0]), 800);
+
+  const merged = mergeStates(localAfterDel, remoteSnapshot);
+  const mergedRefIds = merged.transactions.find((t) => t.id === 'p-net').refunds.map((r) => r.id);
+  assert.deepEqual(mergedRefIds, [keptRefundId]);
+});
+
+test('v7 Copilot safeToSpendRounded + unloggedSubsTotal + pacingSeries, Monarch sankeyFlow + privacyMode', () => {
+  const ref = new Date(2026, 11, 24); // day 24 of 31 -> 8 days remaining
+  let state = createEmptyState(20000, ref);
+  assert.equal(state.privacyMode, false);
+
+  // Active subscription NOT logged in 2026-12 deducts from safe-to-spend buffer
+  state = addSubscription(state, { id: 'sub-u', name: 'Spotify', amount: 200, billingDay: 28, active: true, lastLoggedMonth: null });
+  state = addSubscription(state, { id: 'sub-l', name: 'iCloud', amount: 75, billingDay: 5, active: true, lastLoggedMonth: '2026-12' });
+  state = addTransaction(state, { id: 'c-1', date: '2026-12-10', amount: 600, bucketId: 'campus', note: 'Mess' });
+  state = addTransaction(state, { id: 's-1', date: '2026-12-20', amount: 400, bucketId: 'sda', note: 'SDA' });
+  state = toggleRingFence(state, '2026-12', 'wishlist'); // locks 3000
+  state = toggleRingFence(state, '2026-12', 'buffer'); // locks 2000
+
+  const m = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m.unloggedSubsTotal, 200);
+  // dailyRoutineCap = 5800, spent = 1000, rem = 4800, minus unloggedSubs 200 = 4600, ÷ 8 days = 575
+  assert.equal(m.safeToSpendExact, 575);
+  assert.equal(m.safeToSpendToday, 575);
+  assert.equal(m.safeToSpendRounded, 600);
+
+  // pacingSeries covers days 1..24 with cumulative net routine spend vs smooth linear ideal
+  assert.equal(m.pacingSeries.length, 24);
+  assert.deepEqual(m.pacingSeries[0], { day: 1, actual: 0, ideal: Math.round(5800 / 31) });
+  assert.equal(m.pacingSeries[9].actual, 600); // day 10
+  assert.equal(m.pacingSeries[19].actual, 1000); // day 20
+  assert.equal(m.pacingSeries[23].actual, 1000); // day 24
+
+  // sankeyFlow: 5 nodes strictly summing to allowance (20000)
+  assert.equal(m.sankeyFlow.totalInflow, 20000);
+  assert.equal(m.sankeyFlow.overspent, 0);
+  assert.equal(m.sankeyFlow.nodes.length, 5);
+  const sankeySum = m.sankeyFlow.nodes.reduce((s, n) => s + n.amount, 0);
+  assert.equal(sankeySum, 20000);
+  assert.deepEqual(
+    m.sankeyFlow.nodes.map((n) => n.id),
+    ['ringfenced', 'food', 'parties', 'essentials', 'surplus']
+  );
+
+  // privacyMode normalization & device-local preservation on mergeStates
+  const norm = validateAndNormalizeState({ allowance: 20000, privacyMode: true });
+  assert.equal(norm.privacyMode, true);
+  const merged = mergeStates(
+    validateAndNormalizeState({ updatedAt: '2026-12-24T10:00:00.000Z', privacyMode: false }),
+    validateAndNormalizeState({ updatedAt: '2026-12-24T12:00:00.000Z', privacyMode: true })
+  );
+  assert.equal(merged.privacyMode, false);
 });
