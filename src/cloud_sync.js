@@ -1,31 +1,47 @@
-// Money OS — IITD Edition (v3)
-// ₹0 Private GitHub Gist multi-device cloud sync
+// Money OS — IITD Edition (v4)
+// ₹0 Private GitHub Repository multi-device cloud sync (Contents API)
 // SECURITY: credentials live strictly in SYNC_CFG_KEY — never inside app state or JSON backups.
 
 import { mergeStates, validateAndNormalizeState } from './model.js';
-import { exportStateJSON } from './storage.js';
 
 export const SYNC_CFG_KEY = 'money_os_sync_cfg_v1';
-const GIST_FILENAME = 'money-os-state.json';
+export const DEFAULT_SYNC_REPO = 'mohnishbansaliitd-projects/money-os-data';
+export const DEFAULT_SYNC_FILE = 'money-os-state.json';
 
-function base64UrlEncode(str) {
-  const bytes = new TextEncoder().encode(str);
+export function encodeBase64UTF8(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
   let bin = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    bin += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(bin);
 }
 
-function base64UrlDecode(encoded) {
-  const pad = encoded.length % 4 === 0 ? '' : '='.repeat(4 - (encoded.length % 4));
-  const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/') + pad;
-  const bin = atob(b64);
+export function decodeBase64UTF8(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (!clean) return '';
+  const bin = atob(clean);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) {
     bytes[i] = bin.charCodeAt(i);
   }
   return new TextDecoder().decode(bytes);
+}
+
+function base64UrlEncode(str) {
+  return encodeBase64UTF8(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlDecode(encoded) {
+  const clean = String(encoded || '').trim();
+  const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+  return decodeBase64UTF8(clean.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+function normalizeRepo(raw) {
+  const s = String(raw || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  return s || DEFAULT_SYNC_REPO;
 }
 
 export function getSyncConfig() {
@@ -36,9 +52,10 @@ export function getSyncConfig() {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
     return {
-      provider: 'gist',
+      provider: 'repo',
+      repo: normalizeRepo(parsed.repo),
+      file: typeof parsed.file === 'string' && parsed.file.trim() ? parsed.file.trim() : DEFAULT_SYNC_FILE,
       token: typeof parsed.token === 'string' ? parsed.token.trim() : '',
-      gistId: typeof parsed.gistId === 'string' ? parsed.gistId.trim() : '',
       lastSyncAt: typeof parsed.lastSyncAt === 'string' ? parsed.lastSyncAt : null,
       deviceName: typeof parsed.deviceName === 'string' ? parsed.deviceName.trim() : '',
     };
@@ -51,9 +68,10 @@ export function saveSyncConfig(cfg) {
   try {
     if (typeof localStorage === 'undefined') return false;
     const clean = {
-      provider: 'gist',
+      provider: 'repo',
+      repo: normalizeRepo(cfg?.repo),
+      file: typeof cfg?.file === 'string' && cfg.file.trim() ? cfg.file.trim() : DEFAULT_SYNC_FILE,
       token: String(cfg?.token || '').trim(),
-      gistId: String(cfg?.gistId || '').trim(),
       lastSyncAt: typeof cfg?.lastSyncAt === 'string' ? cfg.lastSyncAt : null,
       deviceName: String(cfg?.deviceName || '').trim(),
     };
@@ -75,10 +93,10 @@ export function clearSyncConfig() {
 }
 
 export function isSyncConfigured(cfg = getSyncConfig()) {
-  return Boolean(cfg && cfg.token && cfg.gistId);
+  return Boolean(cfg && cfg.token && cfg.repo);
 }
 
-function gistHeaders(token) {
+function repoHeaders(token) {
   return {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
@@ -86,89 +104,87 @@ function gistHeaders(token) {
   };
 }
 
-export async function createPrivateSyncGist(token, state) {
-  const cleanToken = String(token || '').trim();
-  if (!cleanToken) throw new Error('GitHub token is required.');
+function contentsURL(cfg) {
+  const repo = normalizeRepo(cfg.repo);
+  const file = String(cfg.file || DEFAULT_SYNC_FILE)
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `https://api.github.com/repos/${repo}/contents/${file}`;
+}
 
-  const res = await fetch('https://api.github.com/gists', {
-    method: 'POST',
-    headers: gistHeaders(cleanToken),
-    body: JSON.stringify({
-      description: 'Money OS — IITD Private Sync',
-      public: false,
-      files: {
-        [GIST_FILENAME]: {
-          content: exportStateJSON(state),
-        },
-      },
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`GitHub API error (${res.status}): could not create private gist.`);
-  }
-  const data = await res.json();
-  if (!data?.id) {
-    throw new Error('GitHub API returned no gist ID.');
-  }
-  return {
-    gistId: data.id,
-    lastSyncAt: new Date().toISOString(),
-  };
+function makeHttpError(message, status) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
 }
 
 export async function pullRemoteState(cfg) {
   if (!isSyncConfigured(cfg)) {
-    throw new Error('Cloud sync is not configured.');
+    throw makeHttpError('Cloud sync is not configured.', 0);
   }
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`, {
+  const res = await fetch(contentsURL(cfg), {
     method: 'GET',
-    headers: gistHeaders(cfg.token),
+    headers: repoHeaders(cfg.token),
     cache: 'no-store',
   });
+  if (res.status === 404) {
+    return { state: null, sha: null };
+  }
   if (!res.ok) {
-    throw new Error(`GitHub API error (${res.status}): could not pull remote state.`);
+    throw makeHttpError(`GitHub API error (${res.status}): could not pull remote state.`, res.status);
   }
   const data = await res.json();
-  const file = data?.files?.[GIST_FILENAME];
-  if (!file) {
-    throw new Error(`Remote gist is missing ${GIST_FILENAME}.`);
-  }
-
-  let content = file.content;
-  if (file.truncated && file.raw_url) {
-    const rawRes = await fetch(file.raw_url, {
+  let jsonText = '';
+  if (typeof data?.content === 'string' && data.content.trim()) {
+    jsonText = decodeBase64UTF8(data.content);
+  } else if (data?.download_url) {
+    const rawRes = await fetch(data.download_url, {
       headers: { Authorization: `Bearer ${cfg.token}` },
       cache: 'no-store',
     });
     if (!rawRes.ok) {
-      throw new Error(`GitHub raw fetch failed (${rawRes.status}).`);
+      throw makeHttpError(`GitHub raw download failed (${rawRes.status}).`, rawRes.status);
     }
-    content = await rawRes.text();
+    jsonText = await rawRes.text();
+  } else {
+    return { state: null, sha: data?.sha || null };
   }
-  const parsed = JSON.parse(content || '{}');
-  return validateAndNormalizeState(parsed);
+  const parsed = JSON.parse(jsonText);
+  return {
+    state: validateAndNormalizeState(parsed),
+    sha: data?.sha || null,
+  };
 }
 
-export async function pushRemoteState(cfg, state) {
+export async function pushRemoteState(cfg, state, sha = null) {
   if (!isSyncConfigured(cfg)) {
-    throw new Error('Cloud sync is not configured.');
+    throw makeHttpError('Cloud sync is not configured.', 0);
   }
-  const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(cfg.gistId)}`, {
-    method: 'PATCH',
-    headers: gistHeaders(cfg.token),
-    body: JSON.stringify({
-      files: {
-        [GIST_FILENAME]: {
-          content: exportStateJSON(state),
-        },
-      },
-    }),
+  const body = {
+    message: 'Sync Money OS state',
+    content: encodeBase64UTF8(JSON.stringify(state, null, 2)),
+    ...(sha ? { sha } : {}),
+  };
+  const res = await fetch(contentsURL(cfg), {
+    method: 'PUT',
+    headers: repoHeaders(cfg.token),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`GitHub API error (${res.status}): could not push state.`);
+    throw makeHttpError(`GitHub API error (${res.status}): could not push remote state.`, res.status);
   }
-  return true;
+  const data = await res.json().catch(() => ({}));
+  return {
+    sha: data?.content?.sha || null,
+  };
+}
+
+async function performSyncAttempt(localState, cfg) {
+  const { state: remoteState, sha } = await pullRemoteState(cfg);
+  const mergedState = remoteState ? mergeStates(localState, remoteState) : validateAndNormalizeState(localState);
+  await pushRemoteState(cfg, mergedState, sha);
+  return mergedState;
 }
 
 export async function syncNow(localState, cfg = getSyncConfig()) {
@@ -180,11 +196,28 @@ export async function syncNow(localState, cfg = getSyncConfig()) {
   }
 
   try {
-    const remoteState = await pullRemoteState(cfg);
-    const mergedState = mergeStates(localState, remoteState);
-    await pushRemoteState(cfg, mergedState);
+    let mergedState;
+    try {
+      mergedState = await performSyncAttempt(localState, cfg);
+    } catch (err) {
+      // Retry ONCE on HTTP 409 SHA conflict (concurrent multi-device push)
+      if (err && err.status === 409) {
+        mergedState = await performSyncAttempt(localState, cfg);
+      } else {
+        throw err;
+      }
+    }
+
     const syncedAt = new Date().toISOString();
-    saveSyncConfig({ ...cfg, lastSyncAt: syncedAt });
+    const stored = getSyncConfig();
+    if (
+      stored &&
+      stored.token === cfg.token &&
+      normalizeRepo(stored.repo) === normalizeRepo(cfg.repo)
+    ) {
+      saveSyncConfig({ ...stored, lastSyncAt: syncedAt });
+    }
+
     return { mergedState, status: 'synced', syncedAt };
   } catch (err) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -199,12 +232,15 @@ export async function syncNow(localState, cfg = getSyncConfig()) {
 
 export function buildDevicePairURL(baseUrl, cfg) {
   if (!isSyncConfigured(cfg)) {
-    throw new Error('Sync config with token and gistId is required.');
+    throw new Error('Sync config with token and repo is required.');
   }
   const cleanBase = String(baseUrl || '').split('?')[0].split('#')[0];
-  const payload = JSON.stringify({ gistId: cfg.gistId, token: cfg.token });
-  const encoded = base64UrlEncode(payload);
-  return `${cleanBase}?pair=${encoded}`;
+  // Compact { r, t } payload keeps QR code low-density and ultra-scannable
+  const payload = JSON.stringify({
+    r: normalizeRepo(cfg.repo),
+    t: String(cfg.token).trim(),
+  });
+  return `${cleanBase}?pair=${base64UrlEncode(payload)}`;
 }
 
 export function parseDevicePairParams(searchString) {
@@ -218,17 +254,15 @@ export function parseDevicePairParams(searchString) {
     if (!raw || !raw.trim()) return null;
     const decoded = base64UrlDecode(raw.trim());
     const parsed = JSON.parse(decoded);
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      typeof parsed.gistId === 'string' &&
-      parsed.gistId.trim() &&
-      typeof parsed.token === 'string' &&
-      parsed.token.trim()
-    ) {
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const repoRaw = parsed.r || parsed.repo;
+    const tokenRaw = parsed.t || parsed.token;
+    if (typeof repoRaw === 'string' && repoRaw.trim() && typeof tokenRaw === 'string' && tokenRaw.trim()) {
       return {
-        gistId: parsed.gistId.trim(),
-        token: parsed.token.trim(),
+        repo: normalizeRepo(repoRaw),
+        file: DEFAULT_SYNC_FILE,
+        token: tokenRaw.trim(),
       };
     }
     return null;

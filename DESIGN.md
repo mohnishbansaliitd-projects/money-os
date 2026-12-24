@@ -119,3 +119,8 @@ Beyond the base contract, `styles.css` includes optional semantic helpers:
 - **Insights Color Legend:** `.cat-legend`, `.cat-legend-item`, `.cat-dot` (`8px` circular swatch).
 - **Investing Starter Roadmap:** `.invest-roadmap`, `.invest-step` (`.is-done`).
 - **Multi-Device Sync UI:** `.sync-pill`, `.sync-dot` (`.is-synced` sage, `.is-offline` amber, `.is-local` border-strong), `.sync-box`, `.pair-link-box` (`word-break: break-all` safe).
+
+## 10. v4 Components (Setup Banner, Scannable QR Card & Shortcuts Polish)
+- **Setup Banner (`.setup-banner`):** Compact sage-tinted hairline prompt on `Today` until Cloud Sync is connected.
+- **Scannable QR Card (`.qr-card`, `.qr-frame`, `.qr-caption`):** `.qr-frame` forces pure `#FFFFFF !important` background + `#E5E3DC` border around a `204×204` SVG in both Light and Dark modes so iPhone Camera scans cleanly.
+- **Shortcuts & Token Links:** `.shortcut-mode-row` (compact `auto=1` / `auto=0` segmented toggle), `.shortcut-test-btn`, `.token-guide-link` (pill link matching `.btn-secondary`).

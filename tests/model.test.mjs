@@ -52,10 +52,22 @@ import {
 } from '../src/storage.js';
 
 import {
+  DEFAULT_SYNC_FILE,
+  DEFAULT_SYNC_REPO,
   SYNC_CFG_KEY,
   buildDevicePairURL,
+  decodeBase64UTF8,
+  encodeBase64UTF8,
   parseDevicePairParams,
+  pullRemoteState,
+  pushRemoteState,
+  syncNow,
 } from '../src/cloud_sync.js';
+
+import {
+  generateQRMatrix,
+  renderQRSVG,
+} from '../src/qr.js';
 
 import {
   SAMPLE_UPI_SMS,
@@ -586,21 +598,39 @@ test('mergeStates performs offline CRDT-lite union, honors tombstones, and keeps
   assert.equal(merged.wishlistItems.find((w) => w.id === 'wl-1').name, 'Shoes Pro');
 });
 
-test('device pairing URL round-trip and sync token security isolation', () => {
+test('v4 private GitHub repo sync: UTF-8 base64, compact ?pair=, pull/merge/push + 409 retry', async () => {
   assert.equal(SYNC_CFG_KEY, 'money_os_sync_cfg_v1');
-  const secretToken = 'ghp_SUPER_SECRET_TEST_TOKEN_9999';
-  const cfg = { provider: 'gist', token: secretToken, gistId: 'abc123def456' };
+  assert.equal(DEFAULT_SYNC_REPO, 'mohnishbansaliitd-projects/money-os-data');
+  assert.equal(DEFAULT_SYNC_FILE, 'money-os-state.json');
 
-  const url = buildDevicePairURL('https://example.github.io/money_os/?old=1#top', cfg);
-  assert.ok(url.startsWith('https://example.github.io/money_os/?pair='));
-  const qs = url.slice(url.indexOf('?'));
-  const parsed = parseDevicePairParams(qs);
-  assert.deepEqual(parsed, { gistId: 'abc123def456', token: secretToken });
+  // UTF-8 safe base64 with ₹ and emojis
+  const utf8Sample = '{"note":"Nescafe ☕ ₹20 + Party 🎉 ₹1,500"}';
+  assert.equal(decodeBase64UTF8(encodeBase64UTF8(utf8Sample)), utf8Sample);
 
+  const secretToken = 'github_pat_TEST_SECRET_TOKEN_123456';
+  const cfg = { provider: 'repo', repo: DEFAULT_SYNC_REPO, file: DEFAULT_SYNC_FILE, token: secretToken };
+
+  // Compact { r, t } ?pair= URL round-trip + legacy { repo, token } support
+  const url = buildDevicePairURL('https://mohnishbansaliitd-projects.github.io/money-os/?old=1#top', cfg);
+  assert.ok(url.startsWith('https://mohnishbansaliitd-projects.github.io/money-os/?pair='));
+  assert.ok(url.length < 220, `expected compact URL < 220 chars, got ${url.length}`);
+  const parsedCompact = parseDevicePairParams(url.slice(url.indexOf('?')));
+  assert.deepEqual(parsedCompact, {
+    repo: DEFAULT_SYNC_REPO,
+    file: DEFAULT_SYNC_FILE,
+    token: secretToken,
+  });
+
+  const legacyPair = Buffer.from(JSON.stringify({ repo: 'owner/custom', token: 'tok99' })).toString('base64url');
+  assert.deepEqual(parseDevicePairParams(`?pair=${legacyPair}`), {
+    repo: 'owner/custom',
+    file: DEFAULT_SYNC_FILE,
+    token: 'tok99',
+  });
   assert.equal(parseDevicePairParams(''), null);
   assert.equal(parseDevicePairParams('?pair=not-valid-base64!!!'), null);
 
-  // SECURITY: even if a token accidentally lands on an object, export/normalize strips it
+  // SECURITY: even if token fields accidentally land on state, export/normalize strips them
   const polluted = validateAndNormalizeState({
     allowance: 20000,
     token: secretToken,
@@ -610,4 +640,127 @@ test('device pairing URL round-trip and sync token security isolation', () => {
   const exported = exportStateJSON(polluted);
   assert.ok(!exported.includes(secretToken));
   assert.ok(!exported.includes(SYNC_CFG_KEY));
+
+  // Mock fetch for Private Repo Contents API + 409 SHA conflict retry
+  const origFetch = globalThis.fetch;
+  let getCount = 0;
+  let putCount = 0;
+  let lastPutBody = null;
+  const localState = addTransaction(createEmptyState(20000, new Date(2026, 11, 24)), {
+    id: 'local-tx',
+    date: '2026-12-24',
+    amount: 70,
+    bucketId: 'sda',
+    note: 'Momos ₹70',
+  });
+  const remoteStateV1 = addTransaction(createEmptyState(20000, new Date(2026, 11, 24)), {
+    id: 'remote-tx-1',
+    date: '2026-12-24',
+    amount: 20,
+    bucketId: 'campus',
+    note: 'Nescafe ☕',
+  });
+  const remoteStateV2 = addTransaction(remoteStateV1, {
+    id: 'remote-tx-2',
+    date: '2026-12-24',
+    amount: 15,
+    bucketId: 'commute',
+    note: 'Auto',
+  });
+
+  globalThis.fetch = async (reqUrl, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    assert.match(reqUrl, /https:\/\/api\.github\.com\/repos\/mohnishbansaliitd-projects\/money-os-data\/contents\/money-os-state\.json/);
+    if (method === 'GET') {
+      getCount += 1;
+      const bodyState = getCount === 1 ? remoteStateV1 : remoteStateV2;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sha: getCount === 1 ? 'sha-1' : 'sha-2',
+          content: encodeBase64UTF8(JSON.stringify(bodyState)),
+        }),
+      };
+    }
+    if (method === 'PUT') {
+      putCount += 1;
+      lastPutBody = JSON.parse(opts.body);
+      if (putCount === 1) {
+        return { ok: false, status: 409, json: async () => ({ message: 'conflict' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ content: { sha: 'sha-3' } }),
+      };
+    }
+    throw new Error(`Unexpected method ${method}`);
+  };
+
+  try {
+    const res = await syncNow(localState, cfg);
+    assert.equal(res.status, 'synced');
+    assert.equal(getCount, 2, 'should re-pull after 409 conflict');
+    assert.equal(putCount, 2, 'should retry PUT once after 409 conflict');
+    assert.equal(lastPutBody.sha, 'sha-2');
+    const mergedIds = res.mergedState.transactions.map((t) => t.id);
+    assert.ok(mergedIds.includes('local-tx'));
+    assert.ok(mergedIds.includes('remote-tx-1'));
+    assert.ok(mergedIds.includes('remote-tx-2'));
+
+    // Also test 404 pull returns { state: null, sha: null } and push works without sha
+    globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+    const emptyRemote = await pullRemoteState(cfg);
+    assert.deepEqual(emptyRemote, { state: null, sha: null });
+
+    let pushedNoSha = null;
+    globalThis.fetch = async (_u, o) => {
+      pushedNoSha = JSON.parse(o.body);
+      return { ok: true, status: 201, json: async () => ({ content: { sha: 'sha-new' } }) };
+    };
+    const pushRes = await pushRemoteState(cfg, localState, null);
+    assert.equal(pushRes.sha, 'sha-new');
+    assert.equal('sha' in pushedNoSha, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('zero-dependency ISO QR generator handles short strings and 200+ char ?pair= URLs (v1–v12)', () => {
+  const mHello = generateQRMatrix('HELLO');
+  assert.equal(mHello.length, 21); // Version 1 = 21x21
+  assert.equal(mHello[0].length, 21);
+  // Finder pattern corners dark
+  assert.equal(mHello[0][0], 1);
+  assert.equal(mHello[0][20], 1);
+  assert.equal(mHello[20][0], 1);
+
+  const svgHello = renderQRSVG('HELLO', 180);
+  assert.match(svgHello, /^<svg /);
+  assert.match(svgHello, /fill="#FFFFFF"/);
+  assert.match(svgHello, /fill="#141413"/);
+  assert.match(svgHello, /viewBox="0 0 29 29"/); // 21 + 4*2 quiet zone
+
+  // Realistic ~200 char GitHub Pages pairing URL (uses Version 9–10 w/ multi-block RS + alignment + version info!)
+  const pairURL =
+    'https://mohnishbansaliitd-projects.github.io/money-os/?pair=' +
+    Buffer.from(
+      JSON.stringify({
+        r: DEFAULT_SYNC_REPO,
+        t: 'github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF',
+      })
+    ).toString('base64url');
+  assert.ok(pairURL.length >= 190 && pairURL.length <= 260, `pairURL len=${pairURL.length}`);
+
+  const mPair = generateQRMatrix(pairURL);
+  assert.ok(mPair.length >= 49 && mPair.length <= 65, `unexpected QR size ${mPair.length}`);
+  assert.equal(mPair[0].length, mPair.length);
+
+  // Dark module invariant: matrix[size - 8][8] === 1
+  assert.equal(mPair[mPair.length - 8][8], 1);
+
+  const svgPair = renderQRSVG(pairURL, 220);
+  assert.match(svgPair, /<path d="/);
+  assert.throws(() => generateQRMatrix('x'.repeat(400)), /too large/i);
 });

@@ -5,7 +5,7 @@
  * stackable brackets + slider + custom tags/Unsorted dump, Today Mini-Log,
  * Nightly Triage Queue, Insights Color Legend, Investing Starter Roadmap,
  * Yulu Wallet, Ask Parents, Subscriptions, SBI/ICICI UPI Sync, and
- * ₹0 Private GitHub Gist CRDT-lite Multi-Device Cloud Sync.
+ * ₹0 Private GitHub Repo CRDT-lite Multi-Device Cloud Sync.
  */
 
 import {
@@ -55,15 +55,18 @@ import {
 } from './upi_parser.js';
 
 import {
+  DEFAULT_SYNC_REPO,
+  DEFAULT_SYNC_FILE,
   getSyncConfig,
   saveSyncConfig,
   clearSyncConfig,
   isSyncConfigured,
-  createPrivateSyncGist,
   syncNow,
   buildDevicePairURL,
   parseDevicePairParams,
 } from './cloud_sync.js';
+
+import { renderQRSVG } from './qr.js';
 
 import {
   loadState,
@@ -220,6 +223,7 @@ const ui = {
   syncStatus: isSyncConfigured(syncCfg) ? (navigator.onLine === false ? 'offline' : 'local') : 'local',
   syncBusy: false,
   syncError: '',
+  shortcutAutoLog: true,
   sheet: null, // null | { type: 'tx'|'wishlist'|'upi', ... }
   toastTimer: null,
   lastUndo: null,
@@ -309,6 +313,16 @@ async function runCloudSync(silent = false) {
     if (ui.sheet?.type === 'upi') renderSheet();
     if (!silent) showToast(ui.syncError);
   }
+}
+
+let cloudPushTimer = null;
+function scheduleCloudPush() {
+  if (!isSyncConfigured(getSyncConfig()) || navigator.onLine === false) return;
+  if (cloudPushTimer) clearTimeout(cloudPushTimer);
+  cloudPushTimer = setTimeout(() => {
+    cloudPushTimer = null;
+    runCloudSync(true);
+  }, 150);
 }
 
 function showToast(message, undoFn = null, duration = 3600) {
@@ -574,10 +588,23 @@ function renderToday(metrics) {
     ? `${formatINR(Math.abs(party.remaining))} over pot`
     : `~${party.nightsLeft} Delhi ${party.nightsLeft === 1 ? 'night' : 'nights'} left`;
 
+  const setupBanner = !isSyncConfigured(syncCfg)
+    ? `
+      <button type="button" class="setup-banner" data-action="open-cloud-sheet">
+        <span class="row" style="gap:8px;min-width:0;">
+          ${icon('qr', 16)}
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Connect Mac ↔ iPhone &amp; UPI</span>
+        </span>
+        <span class="sage row" style="gap:4px;font-size:11.5px;font-weight:700;flex-shrink:0;white-space:nowrap;">Setup ${icon('arrow-right', 12)}</span>
+      </button>
+    `
+    : '';
+
   return `
     <section class="view active" data-view="today">
       ${renderHeader('Money OS')}
       ${sampleBanner}
+      ${setupBanner}
 
       <div class="hero-card compact hero-routines">
         <div class="routine-grid">
@@ -1304,7 +1331,7 @@ function renderLog(metrics) {
         </div>
 
         <div class="settings-row">
-          <span class="field-label">UPI &amp; Multi-Device Sync</span>
+          <span class="field-label">Private GitHub Repo Sync (money-os-data)</span>
           <div class="grid-2">
             <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('zap', 15)} UPI Catch-Up</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="${configured ? 'cloud-sync-now' : 'open-cloud-sheet'}">${icon(configured ? 'refresh' : 'cloud', 15)} ${configured ? 'Sync Now' : 'Cloud Sync'}</button>
@@ -1418,7 +1445,7 @@ function openUpiSheet(initialText = '', initialMode = 'parse') {
     rawText: initialText,
     items,
     tokenDraft: '',
-    gistIdDraft: '',
+    repoDraft: syncCfg?.repo || DEFAULT_SYNC_REPO,
   };
   openSheetOverlay();
 }
@@ -1432,7 +1459,8 @@ function closeSheet() {
 function renderUpiSheet() {
   const s = ui.sheet;
   const baseUrl = `${window.location.origin}${window.location.pathname}`;
-  const smsShortcutUrl = `${baseUrl}?sms=[SMS_Text]&auto=0`;
+  const autoFlag = ui.shortcutAutoLog ? '1' : '0';
+  const smsShortcutUrl = `${baseUrl}?sms=[Shortcut Input]&auto=${autoFlag}`;
   const quickShortcutUrl = `${baseUrl}?add=170&bucket=campus&note=Night+Mess&tags=night-mess&auto=1`;
   const selectedCount = (s.items || []).filter((i) => i.selected).length;
 
@@ -1443,14 +1471,29 @@ function renderUpiSheet() {
     bodyHtml = `
       <div class="shortcut-steps">
         <div class="shortcut-step">
+          <div class="row-between" style="gap:6px;">
+            <strong>SMS Automation Mode</strong>
+          </div>
+          <div class="shortcut-mode-row mt-8" role="group" aria-label="Shortcut auto-log mode">
+            <button type="button" class="seg-btn${ui.shortcutAutoLog ? ' active' : ''}" data-action="shortcut-auto-mode" data-auto="1">Silent Auto-Log (&amp;auto=1)</button>
+            <button type="button" class="seg-btn${!ui.shortcutAutoLog ? ' active' : ''}" data-action="shortcut-auto-mode" data-auto="0">Review First (&amp;auto=0)</button>
+          </div>
+          <span class="muted" style="font-size:11px;">${ui.shortcutAutoLog ? 'Logs non-duplicate SBI/ICICI debits instantly & pushes to private repo if connected.' : 'Opens pre-parsed preview sheet so you can confirm or tweak bucket.'}</span>
+        </div>
+        <div class="shortcut-step">
           <strong>1. Create Personal Automation (iPhone)</strong>
-          <span class="muted">Shortcuts → Automation → <strong>+</strong> → <strong>Message</strong> → Contains <code>SBI</code> or <code>ICICI</code> + <code>debited</code>.</span>
+          <span class="muted">Shortcuts → Automation → <strong>+</strong> → <strong>Message</strong> (run immediately):<br>
+            • <strong>SBI:</strong> contains <code>debited by</code>, <code>debited from</code>, or <code>Debited INR</code><br>
+            • <strong>ICICI:</strong> contains <code>ICICI Bank Acct</code>, <code>debited for Rs</code>, or <code>debited with INR</code></span>
         </div>
         <div class="shortcut-step">
           <strong>2. Action → URL Encode + Open URLs</strong>
-          <span class="muted">Pass <em>Message Content</em> through <strong>URL Encode</strong>, then open this local deep-link:</span>
+          <span class="muted">Pass <em>Shortcut Input</em> through <strong>URL Encode</strong>, then open this local deep-link:</span>
           <code class="shortcut-code">${esc(smsShortcutUrl)}</code>
-          <button type="button" class="btn btn-secondary btn-sm mt-8" data-action="copy-text" data-text="${esc(smsShortcutUrl)}">${icon('copy', 14)} Copy SMS Deep-Link</button>
+          <div class="row mt-8" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(smsShortcutUrl)}">${icon('copy', 14)} Copy Deep-Link</button>
+            <button type="button" class="shortcut-test-btn" data-action="shortcut-test-sample">${icon('zap', 13)} Test SBI/ICICI Deep-Link Live</button>
+          </div>
         </div>
         <div class="shortcut-step">
           <strong>3. Optional: 1-Tap Back-Tap Quick Log</strong>
@@ -1465,52 +1508,60 @@ function renderUpiSheet() {
     const configured = isSyncConfigured(cfg);
     if (configured) {
       let pairUrl = '';
+      let qrSvg = '';
       try {
         pairUrl = buildDevicePairURL(baseUrl, cfg);
+        qrSvg = renderQRSVG(pairUrl, 204);
       } catch {
         pairUrl = '';
+        qrSvg = '';
       }
       bodyHtml = `
         <div class="sync-box">
           <div class="row-between">
             <span class="row" style="font-weight:650;font-size:13.5px;">
               <span class="sync-dot ${syncDotClass()}"></span>
-              <span>Private GitHub Gist Connected</span>
+              <span>Private Repo Connected</span>
             </span>
             <span class="muted num" style="font-size:11.5px;">${esc(formatSyncTime(cfg.lastSyncAt))}</span>
           </div>
-          <div class="muted" style="font-size:12px;">Gist ID: <code style="font-size:11px;">${esc(cfg.gistId.slice(0, 12))}…</code> · Merges iPhone &amp; Mac offline edits automatically.</div>
+          <div class="muted" style="font-size:11.5px;">Repo: <code style="font-size:10.5px;">${esc(cfg.repo)}</code> · CRDT-lite merge with HTTP 409 retry.</div>
           ${ui.syncError ? `<div class="terracotta" style="font-size:12px;">${esc(ui.syncError)}</div>` : ''}
           <button type="button" class="btn btn-primary btn-sm btn-block" data-action="cloud-sync-now"${ui.syncBusy ? ' disabled' : ''}>
             ${icon('refresh', 14)} ${ui.syncBusy ? 'Syncing…' : 'Sync Now'}
           </button>
         </div>
         ${pairUrl ? `
-          <div class="sync-box">
-            <strong style="font-size:13px;">Pair Another Device (1 Tap)</strong>
-            <span class="muted" style="font-size:11.5px;">Open this private link on your other iPhone/Mac to connect instantly. Never share publicly.</span>
+          <div class="qr-card">
+            ${qrSvg ? `<div class="qr-frame" role="img" aria-label="QR code to pair iPhone">${qrSvg}</div>` : ''}
+            <div class="qr-caption">Point your iPhone Camera here to pair &amp; sync instantly</div>
             <code class="pair-link-box">${esc(pairUrl)}</code>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(pairUrl)}">${icon('link', 14)} Copy Pair Link</button>
+            <button type="button" class="btn btn-secondary btn-sm btn-block" data-action="copy-text" data-text="${esc(pairUrl)}">${icon('link', 14)} Copy Pairing Link</button>
           </div>
         ` : ''}
-        <button type="button" class="btn btn-danger btn-sm btn-block" data-action="cloud-disconnect">Disconnect Cloud Sync</button>
+        <button type="button" class="btn btn-danger btn-sm btn-block" data-action="cloud-disconnect">Disconnect</button>
       `;
     } else {
       bodyHtml = `
         <div class="sync-box">
-          <strong style="font-size:13.5px;">₹0 Multi-Device Sync (Private GitHub Gist)</strong>
-          <span class="muted" style="font-size:12px;line-height:1.4;">Works offline-first with CRDT-lite merge across iPhone, Mac &amp; Laptop. Your token stays strictly inside <code>money_os_sync_cfg_v1</code> — never inside JSON backups.</span>
+          <strong style="font-size:13.5px;">₹0 Private GitHub Repo Sync</strong>
+          <span class="muted" style="font-size:12px;line-height:1.45;">
+            Stores <code>${esc(DEFAULT_SYNC_FILE)}</code> inside your truly private repo.<br>
+            <strong>Repository access</strong> → Only select repositories → <code>money-os-data</code><br>
+            <strong>Permissions</strong> → Contents: Read and write
+          </span>
+          <a class="token-guide-link mt-8" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">${icon('external', 13)} 1. Create Single-Repo Token on GitHub ↗</a>
           <div class="field mt-8">
-            <label class="field-label" for="sync-token-input">GitHub Token (gist scope)</label>
-            <input id="sync-token-input" type="password" class="input" placeholder="ghp_... or github_pat_..." value="${esc(s.tokenDraft)}" autocomplete="off">
+            <label class="field-label" for="sync-repo-input">Private Repository</label>
+            <input id="sync-repo-input" type="text" class="input" placeholder="${esc(DEFAULT_SYNC_REPO)}" value="${esc(s.repoDraft || DEFAULT_SYNC_REPO)}" autocomplete="off">
           </div>
           <div class="field">
-            <label class="field-label" for="sync-gist-input">Existing Gist ID (optional)</label>
-            <input id="sync-gist-input" type="text" class="input" placeholder="Leave blank to create a private gist" value="${esc(s.gistIdDraft)}" autocomplete="off">
+            <label class="field-label" for="sync-token-input">GitHub Token (Contents R/W)</label>
+            <input id="sync-token-input" type="password" class="input" placeholder="github_pat_... or ghp_..." value="${esc(s.tokenDraft)}" autocomplete="off">
           </div>
           ${ui.syncError ? `<div class="terracotta" style="font-size:12px;">${esc(ui.syncError)}</div>` : ''}
           <button type="button" class="btn btn-primary btn-sm btn-block" data-action="cloud-connect"${ui.syncBusy ? ' disabled' : ''}>
-            ${icon('cloud', 14)} ${ui.syncBusy ? 'Connecting…' : 'Create / Connect & Sync'}
+            ${icon('cloud', 14)} ${ui.syncBusy ? 'Connecting…' : 'Connect & Sync Now'}
           </button>
         </div>
       `;
@@ -2524,34 +2575,52 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'shortcut-auto-mode':
+      ui.shortcutAutoLog = actionEl.dataset.auto === '1';
+      renderSheet();
+      break;
+
+    case 'shortcut-test-sample': {
+      const sampleSms = 'ICICI Bank Acct XX567 debited for Rs 140.00 on 24-Dec-26; SDA MOMOS CORNER credited. UPI:635855443322.';
+      const dl = parseDeepLinkParams(`?sms=${encodeURIComponent(sampleSms)}&auto=${ui.shortcutAutoLog ? '1' : '0'}`);
+      if (dl && dl.kind === 'sms') {
+        const deduped = deduplicateParsed(dl.items, state.transactions);
+        if (dl.auto && deduped.some((i) => !i.isDuplicate)) {
+          const prev = cloneState(state);
+          const count = importParsedUpiItems(deduped.filter((i) => !i.isDuplicate));
+          closeSheet();
+          render();
+          scheduleCloudPush();
+          showToast(`Auto-logged ${count} test ICICI SMS debit`, () => {
+            commitState(prev);
+            render();
+          });
+        } else {
+          openUpiSheet(dl.sms, 'parse');
+          showToast('Preview opened from test SMS');
+        }
+      }
+      break;
+    }
+
     case 'cloud-connect': {
       if (!ui.sheet || ui.sheet.type !== 'upi') return;
       const token = (document.getElementById('sync-token-input')?.value || ui.sheet.tokenDraft || '').trim();
-      const existingId = (document.getElementById('sync-gist-input')?.value || ui.sheet.gistIdDraft || '').trim();
+      const repo = (document.getElementById('sync-repo-input')?.value || ui.sheet.repoDraft || DEFAULT_SYNC_REPO).trim();
       if (!token) {
-        ui.syncError = 'Enter a GitHub token with gist scope.';
+        ui.syncError = 'Enter a GitHub token with Contents Read/Write permission.';
         renderSheet();
         return;
       }
-      ui.syncBusy = true;
-      ui.syncError = '';
-      renderSheet();
-      try {
-        let gistId = existingId;
-        if (!gistId) {
-          const created = await createPrivateSyncGist(token, state);
-          gistId = created.gistId;
-        }
-        saveSyncConfig({ provider: 'gist', token, gistId, lastSyncAt: new Date().toISOString() });
-        syncCfg = getSyncConfig();
-        ui.sheet.tokenDraft = '';
-        ui.sheet.gistIdDraft = '';
-        await runCloudSync(false);
-      } catch (err) {
-        ui.syncBusy = false;
-        ui.syncError = err?.message || 'Could not connect to GitHub Gist.';
+      if (!repo || !repo.includes('/')) {
+        ui.syncError = `Enter a valid repo like ${DEFAULT_SYNC_REPO}.`;
         renderSheet();
+        return;
       }
+      saveSyncConfig({ provider: 'repo', repo, file: DEFAULT_SYNC_FILE, token, lastSyncAt: null });
+      syncCfg = getSyncConfig();
+      ui.sheet.tokenDraft = '';
+      await runCloudSync(false);
       break;
     }
 
@@ -2750,7 +2819,7 @@ document.addEventListener('input', (e) => {
   if (ui.sheet.type === 'upi') {
     if (id === 'upi-raw-input') ui.sheet.rawText = e.target.value;
     else if (id === 'sync-token-input') ui.sheet.tokenDraft = e.target.value;
-    else if (id === 'sync-gist-input') ui.sheet.gistIdDraft = e.target.value;
+    else if (id === 'sync-repo-input') ui.sheet.repoDraft = e.target.value;
     return;
   }
   if (ui.sheet.type === 'tx') {
@@ -2839,13 +2908,19 @@ render();
 
 (async function handleBootLinksAndSync() {
   try {
-    // 1) Device Pairing Link (?pair=...)
+    // 1) Device Pairing Link (?pair=...) — Private GitHub Repo
     const pair = parseDevicePairParams(window.location.search);
     if (pair) {
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
-      saveSyncConfig({ provider: 'gist', token: pair.token, gistId: pair.gistId, lastSyncAt: null });
+      saveSyncConfig({
+        provider: 'repo',
+        repo: pair.repo || DEFAULT_SYNC_REPO,
+        file: pair.file || DEFAULT_SYNC_FILE,
+        token: pair.token,
+        lastSyncAt: null,
+      });
       syncCfg = getSyncConfig();
       await runCloudSync(false);
       return;
@@ -2863,6 +2938,7 @@ render();
           const prev = cloneState(state);
           const count = importParsedUpiItems(deduped.filter((i) => !i.isDuplicate));
           render();
+          scheduleCloudPush();
           showToast(`Auto-logged ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
             commitState(prev);
             render();
@@ -2882,6 +2958,7 @@ render();
             source: 'deeplink',
           }));
           render();
+          scheduleCloudPush();
           showToast(`Logged ${dl.note} · ${formatINR(dl.amount)}`, () => {
             commitState(prev);
             render();
