@@ -268,30 +268,43 @@ export function renderTagLeakBars(tagBreakdown = [], activeTag = null) {
 }
 
 /**
- * Ref 01 — Copilot Money inspired calm hero pacing curve.
- * Plots dotted ideal cumulative spend vs solid actual cumulative spend + endpoint dot.
+ * Ref 01 — Copilot Money × Stitch v10 full-width hero pacing curve.
+ * Plots dotted ideal cumulative spend, soft area fill under actual spend,
+ * solid actual curve, halo endpoint dot, and optional axis metadata.
  * @param {Array<{day:number, actual:number, ideal:number}>} pacingSeries
  * @param {'sage'|'amber'|'terracotta'} [status='sage']
+ * @param {{startLabel?:string, midLabel?:string, midSpentHtml?:string, endLabel?:string}|null} [meta=null]
  * @returns {string} HTML string
  */
-export function renderHeroPacingCurve(pacingSeries = [], status = 'sage') {
+export function renderHeroPacingCurve(pacingSeries = [], status = 'sage', meta = null) {
   const safeStatus = ['sage', 'amber', 'terracotta'].includes(status) ? status : 'sage';
-  const width = 220;
-  const height = 36;
-  const padX = 6;
-  const padTop = 6;
-  const padBottom = 6;
+  const width = 320;
+  const height = 66;
+  const padX = 4;
+  const padTop = 8;
+  const padBottom = 8;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
   const baselineY = height - padBottom;
 
   const series = Array.isArray(pacingSeries) ? pacingSeries : [];
+  const axisHtml = meta
+    ? `
+      <div class="v10-pace-axis">
+        <span>${esc(meta.startLabel || '')}</span>
+        <span class="today-mark">${esc(meta.midLabel || '')}${meta.midSpentHtml ? ` · <span class="privacy-val">${meta.midSpentHtml}</span>` : ''}</span>
+        <span>${esc(meta.endLabel || '')}</span>
+      </div>
+    `
+    : '';
+
   if (series.length < 2) {
     return `
-      <div class="zen-pace-wrap" role="img" aria-label="No routine spend pace yet">
-        <svg class="zen-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="36" preserveAspectRatio="xMidYMid meet">
-          <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" class="pace-ideal" stroke="var(--border-strong, #D6D3CB)" stroke-width="1.25" stroke-dasharray="2.5 3.5" />
+      <div class="v10-pace-wrap" role="img" aria-label="No routine spend pace yet">
+        <svg class="v10-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="66" preserveAspectRatio="none">
+          <line x1="${padX}" y1="${baselineY}" x2="${width - padX}" y2="${baselineY}" class="pace-ideal" stroke="var(--chart-guide)" stroke-width="1.5" stroke-dasharray="3 4" stroke-linecap="round" />
         </svg>
+        ${axisHtml}
       </div>
     `;
   }
@@ -309,14 +322,17 @@ export function renderHeroPacingCurve(pacingSeries = [], status = 'sage') {
   const lastIdx = series.length - 1;
   const endX = toX(lastIdx).toFixed(1);
   const endY = toY(series[lastIdx].actual).toFixed(1);
+  const areaD = `${actualD} L${endX},${baselineY.toFixed(1)} L${toX(0).toFixed(1)},${baselineY.toFixed(1)} Z`;
 
   return `
-    <div class="zen-pace-wrap" role="img" aria-label="Cumulative routine spend pace curve">
-      <svg class="zen-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="36" preserveAspectRatio="xMidYMid meet">
-        <path d="${idealD}" fill="none" class="pace-ideal" stroke-dasharray="2.5 3.5" />
-        <path d="${actualD}" fill="none" class="pace-actual is-${safeStatus}" />
-        <circle cx="${endX}" cy="${endY}" r="3.2" class="pace-dot is-${safeStatus}" />
+    <div class="v10-pace-wrap" role="img" aria-label="Cumulative routine spend pace curve">
+      <svg class="v10-pace-svg" viewBox="0 0 ${width} ${height}" width="100%" height="66" preserveAspectRatio="xMidYMid meet">
+        <path d="${idealD}" fill="none" class="pace-ideal" stroke-dasharray="3 4" stroke-linecap="round" />
+        <path d="${areaD}" class="pace-area is-${safeStatus}" />
+        <path d="${actualD}" fill="none" class="pace-actual is-${safeStatus}" stroke-linecap="round" />
+        <circle cx="${endX}" cy="${endY}" r="4.5" class="pace-dot is-${safeStatus}" stroke="var(--surface)" stroke-width="2" />
       </svg>
+      ${axisHtml}
     </div>
   `;
 }

@@ -5005,3 +5005,532 @@ ol {
 .mb-12 {
   margin-bottom: 12px;
 }
+
+/* ==========================================================================
+   v10.1 — Stitch v10 Today Card, Pill Chips, Amount Well & Pulse Strip
+   ========================================================================== */
+
+.v10-hero-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 16px 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.v10-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v10-pace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.v10-pace-pill.is-sage {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.v10-pace-pill.is-amber {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.v10-pace-pill.is-terracotta {
+  background: var(--terracotta-soft);
+  color: var(--terracotta);
+}
+
+.v10-pace-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.v10-hero-amount-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.v10-hero-int {
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.035em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-hero-int.terracotta {
+  color: var(--terracotta);
+}
+
+.v10-hero-rate-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.v10-hero-rate {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-hero-rate.terracotta {
+  color: var(--terracotta);
+}
+
+.v10-hero-days {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-pace-wrap {
+  padding-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v10-pace-svg {
+  width: 100%;
+  height: 66px;
+  display: block;
+  overflow: visible;
+}
+
+.v10-pace-svg .pace-ideal {
+  fill: none;
+  stroke: var(--chart-guide);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 4;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.v10-pace-svg .pace-area.is-sage {
+  fill: var(--sage-soft);
+}
+
+.v10-pace-svg .pace-area.is-amber {
+  fill: var(--amber-soft);
+}
+
+.v10-pace-svg .pace-area.is-terracotta {
+  fill: var(--terracotta-soft);
+}
+
+.v10-pace-svg .pace-actual {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.v10-pace-svg .pace-actual.is-sage {
+  stroke: var(--ink);
+}
+
+.v10-pace-svg .pace-actual.is-amber {
+  stroke: var(--amber);
+}
+
+.v10-pace-svg .pace-actual.is-terracotta {
+  stroke: var(--terracotta);
+}
+
+.v10-pace-svg .pace-dot.is-sage {
+  fill: var(--ink);
+}
+
+.v10-pace-svg .pace-dot.is-amber {
+  fill: var(--amber);
+}
+
+.v10-pace-svg .pace-dot.is-terracotta {
+  fill: var(--terracotta);
+}
+
+.v10-pace-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-pace-axis .today-mark {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.v10-hero-whisper {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0 0;
+  margin-top: 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  text-align: left;
+  transition: color var(--motion-fast);
+}
+
+.v10-hero-whisper:hover {
+  color: var(--ink);
+}
+
+/* Tactile v10 Action Pad */
+.zen-pad.v10-pad {
+  padding: 14px;
+  gap: 12px;
+}
+
+.v10-cat-bar-wrap {
+  position: relative;
+  margin: 0 -2px;
+}
+
+.v10-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 28px 2px 2px;
+  -webkit-mask-image: linear-gradient(to right, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 84%, transparent 100%);
+}
+
+.v10-cat-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.v10-cat-chip {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--motion-fast), background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast);
+}
+
+.v10-cat-chip.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--btn-ink-text);
+  font-weight: 600;
+}
+
+.v10-amt-well {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px 10px 14px;
+  min-height: 60px;
+  transition: border-color var(--motion-fast);
+}
+
+.v10-amt-well:focus-within {
+  border-color: var(--border-strong);
+}
+
+.v10-amt-group {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.v10-amt-prefix {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.v10-amt-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-family: var(--num-font);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.v10-amt-input::placeholder {
+  color: var(--border-strong);
+}
+
+.v10-clear-pill {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform var(--motion-fast), color var(--motion-fast);
+}
+
+.v10-clear-pill:hover {
+  color: var(--ink);
+}
+
+.v10-pad-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 0 4px;
+  margin-top: -6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-quick-keys {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.v10-quick-key {
+  height: 52px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: transform var(--motion-fast), background-color var(--motion-fast);
+}
+
+.v10-quick-key:hover {
+  border-color: var(--border-strong);
+}
+
+.v10-more-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.v10-more-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.v10-cta-log {
+  height: 48px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: var(--ink);
+  color: var(--btn-ink-text);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: transform var(--motion-fast), opacity var(--motion-fast);
+}
+
+.v10-cta-log:hover {
+  opacity: 0.92;
+}
+
+/* Today Pulse Card */
+.v10-pulse-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.v10-pulse-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.v10-pulse-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.v10-unsorted-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  border: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v10-tx-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.v10-tx-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.v10-tx-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.v10-tx-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.v10-tx-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.v10-tx-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.v10-tx-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.v10-tx-amt {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v10-cat-chip:active,
+  .v10-clear-pill:active,
+  .v10-quick-key:active,
+  .v10-cta-log:active,
+  .v10-unsorted-link:active {
+    transform: scale(0.96);
+  }
+}
