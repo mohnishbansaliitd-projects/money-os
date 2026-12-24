@@ -220,6 +220,9 @@ const ui = {
   kpTrayParts: [],
   kpCustomTag: '',
   kpUnsorted: false,
+  zenRoutinesOpen: false,
+  zenMoreOpen: false,
+  zenPulseOpen: false,
   chartMode: 'daily',
   activeDayIdx: -1,
   activeWeekIdx: -1,
@@ -432,12 +435,52 @@ function getActiveKeypadSection() {
   return KEYPAD_SECTIONS.find((s) => s.id === ui.kpSection) || KEYPAD_SECTIONS[0];
 }
 
+function renderZenTopbar() {
+  const configured = isSyncConfigured(syncCfg);
+  const dotCls = configured ? syncDotClass() : 'is-local';
+  return `
+    <header class="zen-topbar">
+      <div class="row" style="gap:2px;min-width:0;">
+        <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="prev-month" aria-label="Previous month">${icon('chevron-left', 15)}</button>
+        <button type="button" class="zen-month-btn" data-action="next-month" aria-label="Switch month">${esc(formatMonthLabel(state.activeMonth))}</button>
+        <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="next-month" aria-label="Next month">${icon('chevron-right', 15)}</button>
+      </div>
+      <div class="zen-top-actions">
+        <button type="button" class="zen-icon-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
+          ${icon('refresh', 17)}
+          <span class="sync-dot ${dotCls}"></span>
+        </button>
+        <button type="button" class="zen-icon-btn" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
+      </div>
+    </header>
+  `;
+}
+
+const KP_TAB_LABELS = {
+  nightmess: 'Night Mess',
+  nescafe: 'Nescafe',
+  sda: 'SDA',
+  commute: 'Auto / Yulu',
+  parties: 'Party',
+  essentials: 'Essentials',
+  subs: 'Subs',
+};
+
 function renderKeypadCard(metrics) {
   const section = getActiveKeypadSection();
 
   const tabsHtml = KEYPAD_SECTIONS.map((sec) => `
-    <button type="button" class="kp-tab${sec.id === section.id ? ' active' : ''}" data-action="kp-tab" data-section="${esc(sec.id)}">${esc(sec.label)}</button>
+    <button type="button" class="zen-cat-btn${sec.id === section.id ? ' active' : ''}" data-action="kp-tab" data-section="${esc(sec.id)}">${esc(KP_TAB_LABELS[sec.id] || sec.label)}</button>
   `).join('');
+
+  const amt = ui.kpTrayTotal;
+  const noteHint = ui.kpTrayParts.length > 1
+    ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
+    : ui.kpUnsorted
+      ? 'Unsorted · goes to Nightly Sort Queue'
+      : amt > 0
+        ? (BUCKET_MAP[section.bucketId]?.shortName || section.label)
+        : `Tap +₹50 / +₹20 or Presets below`;
 
   const yuluStrip = section.id === 'commute'
     ? `
@@ -471,104 +514,81 @@ function renderKeypadCard(metrics) {
     `
     : '';
 
-  const isNightMess = section.mode === 'brackets';
-  const bracketRowHtml = `
-    <div class="bracket-row" role="group" aria-label="Stackable amount brackets">
-      <button type="button" class="bracket-btn${isNightMess ? ' primary' : ''}" data-action="kp-bracket" data-amount="50">+₹50</button>
-      <button type="button" class="bracket-btn" data-action="kp-bracket" data-amount="20">+₹20</button>
-      <button type="button" class="bracket-btn" data-action="kp-bracket" data-amount="10">+₹10</button>
-    </div>
-  `;
-
-  const sliderVal = Math.min(1500, Math.max(0, ui.kpTrayTotal));
-  const customRowHtml = `
-    <div class="kp-custom-row">
-      <div class="kp-amt-wrap">
-        <span>₹</span>
-        <input id="kp-custom-amt" type="number" inputmode="numeric" min="0" max="50000" step="1" class="kp-amt-input" placeholder="0" value="${ui.kpTrayTotal > 0 ? esc(ui.kpTrayTotal) : ''}" aria-label="Custom keypad amount">
-      </div>
-      <input id="kp-amt-slider" type="range" min="0" max="1500" step="10" class="kp-slider" value="${esc(sliderVal)}" aria-label="Slide to pick amount">
-    </div>
-    <div class="kp-tag-row">
-      <input id="kp-custom-tag" type="text" class="kp-tag-input" placeholder="Optional #tag or note…" value="${esc(ui.kpCustomTag)}" autocomplete="off" aria-label="Optional tag or note">
-      <button type="button" class="kp-unsorted-pill${ui.kpUnsorted ? ' active' : ''}" data-action="kp-toggle-unsorted" aria-pressed="${ui.kpUnsorted}">
-        ${ui.kpUnsorted ? icon('inbox', 12) : ''}<span>${ui.kpUnsorted ? 'Unsorted' : 'Dump?'}</span>
-      </button>
-    </div>
-  `;
-
-  const trayPartsText = ui.kpTrayParts.length > 1
-    ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
-    : `${ui.kpUnsorted ? 'Goes to Nightly Sort Queue' : (BUCKET_MAP[section.bucketId]?.shortName || '')}`;
-
-  const trayHtml = ui.kpTrayTotal > 0
-    ? `
-      <div class="kp-tray" id="kp-tray-box">
-        <div class="kp-tray-top">
-          <div style="min-width:0;">
-            <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
-            <div class="kp-tray-meta" id="kp-tray-meta">${esc(trayPartsText)}</div>
-          </div>
-          <div class="kp-tray-actions">
-            <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
-            <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
-          </div>
-        </div>
-        <div class="kp-pay-row">
-          <span class="muted" style="font-size:11px;font-weight:600;margin-right:auto;">Or pay via:</span>
-          <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="phonepe">${icon('send', 12)} PhonePe</button>
-          <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="gpay">${icon('wallet', 12)} GPay</button>
-        </div>
-      </div>
-    `
-    : `<div id="kp-tray-box">${isNightMess ? `<div class="muted" style="font-size:11.5px;text-align:center;margin-top:2px;">Stack <strong>+₹50/+₹20/+₹10</strong>, slide an amount, or toggle <strong>Dump?</strong></div>` : ''}</div>`;
-
-  return `
-    <div class="keypad-card" aria-label="Quick-log keypad">
-      <div class="row-between">
-        <span class="eyebrow">Quick-Log Keypad</span>
-        <div class="kp-header-actions">
-          <button type="button" class="pay-app-btn" style="min-height:26px;padding:0 9px;font-size:11px;" data-action="open-pay-sheet">${icon('send', 11)} Pay / Regulars</button>
-          <button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="open-new-tx">Full Sheet</button>
-        </div>
-      </div>
-      <div class="kp-tabs" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
+  const sliderVal = Math.min(1500, Math.max(0, amt));
+  const moreDrawerHtml = `
+    <div class="zen-more-drawer${ui.zenMoreOpen ? ' open' : ''}">
       ${yuluStrip}
       ${itemsHtml}
-      ${bracketRowHtml}
-      ${customRowHtml}
-      ${trayHtml}
+      <div class="kp-custom-row" style="margin-top:0;">
+        <div class="kp-amt-wrap">
+          <span>₹</span>
+          <input id="kp-custom-amt" type="number" inputmode="numeric" min="0" max="50000" step="1" class="kp-amt-input" placeholder="0" value="${amt > 0 ? esc(amt) : ''}" aria-label="Custom keypad amount">
+        </div>
+        <input id="kp-amt-slider" type="range" min="0" max="1500" step="10" class="kp-slider" value="${esc(sliderVal)}" aria-label="Slide to pick amount">
+      </div>
+      <div class="kp-tag-row" style="margin-top:0;">
+        <input id="kp-custom-tag" type="text" class="kp-tag-input" placeholder="Optional #tag or note…" value="${esc(ui.kpCustomTag)}" autocomplete="off" aria-label="Optional tag or note">
+        <button type="button" class="kp-unsorted-pill${ui.kpUnsorted ? ' active' : ''}" data-action="kp-toggle-unsorted" aria-pressed="${ui.kpUnsorted}">
+          ${ui.kpUnsorted ? icon('inbox', 12) : ''}<span>${ui.kpUnsorted ? 'Unsorted' : 'Dump?'}</span>
+        </button>
+      </div>
+    </div>
+  `;
+
+  const amtSuffix = amt > 0 ? ` ${formatINR(amt)}` : '';
+
+  return `
+    <div class="zen-pad" aria-label="Quick-log action pad">
+      <div class="zen-cat-bar" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
+      <div class="zen-pad-display">
+        <div class="zen-pad-amt-row">
+          <span class="zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt">${esc(formatINR(amt))}</span>
+          <span id="zen-pad-clear-wrap">${amt > 0 ? `<button type="button" class="zen-pad-clear" data-action="kp-tray-clear" aria-label="Clear amount">${icon('x', 13)}</button>` : ''}</span>
+        </div>
+        <div class="zen-pad-note" id="zen-pad-note">${esc(noteHint)}</div>
+      </div>
+      <div class="zen-brackets" role="group" aria-label="Stackable amount brackets">
+        <button type="button" class="zen-b-btn" data-action="kp-bracket" data-amount="50">+₹50</button>
+        <button type="button" class="zen-b-btn" data-action="kp-bracket" data-amount="20">+₹20</button>
+        <button type="button" class="zen-b-btn" data-action="kp-bracket" data-amount="10">+₹10</button>
+      </div>
+      <div class="zen-cta-row">
+        <button type="button" class="zen-cta-log" id="zen-cta-log-btn" data-action="kp-tray-log">${esc(amt > 0 ? `Log${amtSuffix}` : 'Log')}</button>
+        <button type="button" class="zen-cta-pay" id="zen-cta-pay-btn" data-action="open-pay-sheet">${esc(amt > 0 ? `Pay${amtSuffix}` : 'Pay')}</button>
+      </div>
+      <button type="button" class="zen-more-toggle" data-action="zen-toggle-more" aria-expanded="${ui.zenMoreOpen}">
+        <span>Presets · Slider · Tag</span>${icon(ui.zenMoreOpen ? 'chevron-up' : 'chevron-down', 13)}
+      </button>
+      ${moreDrawerHtml}
     </div>
   `;
 }
 
 function renderMiniLogCard(metrics) {
   const unsortedCount = (metrics.unsortedTxs || []).length;
-  const todayList = (metrics.todayTxs || []).slice(0, 4);
+  const todayList = (metrics.todayTxs || []).slice(0, 3);
   const todaySum = (metrics.todayTxs || []).reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
   const rowsHtml = todayList.length
     ? todayList.map((tx) => `
-        <button type="button" class="mini-log-row" data-action="edit-tx" data-id="${esc(tx.id)}" style="width:100%;text-align:left;">
-          <span class="row" style="min-width:0;gap:7px;">
-            <span class="muted">${icon(bucketIconName(tx.bucketId), 14)}</span>
-            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tx.note)}</span>
+        <button type="button" class="zen-strip-row" data-action="edit-tx" data-id="${esc(tx.id)}">
+          <span class="row" style="min-width:0;gap:8px;">
+            <span class="muted">${icon(bucketIconName(tx.bucketId), 15)}</span>
+            <span style="font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tx.note)}</span>
             ${tx.unsorted ? `<span class="dup-badge">Unsorted</span>` : ''}
           </span>
           <span class="num" style="font-weight:650;flex-shrink:0;">${esc(formatINR(tx.amount))}</span>
         </button>
       `).join('')
-    : `<div class="muted" style="font-size:12px;padding:4px 0;">Nothing logged today yet — tap the keypad above.</div>`;
+    : `<div class="muted" style="font-size:12px;padding:6px 0;">Nothing logged today yet.</div>`;
 
   return `
-    <div class="mini-log-card">
-      <div class="row-between" style="gap:6px;">
-        <div class="row" style="gap:6px;">
-          <span class="eyebrow">Today · ${esc(formatINR(todaySum))}</span>
-        </div>
+    <div class="zen-today-strip">
+      <div class="zen-strip-head">
+        <span class="num">Today · ${esc(formatINR(todaySum))}</span>
         ${unsortedCount > 0
-          ? `<button type="button" class="unsorted-pill-cta" data-action="goto-triage">${unsortedCount} Unsorted · Sort Tonight ${icon('arrow-right', 12)}</button>`
-          : `<button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="goto-log">View Log</button>`}
+          ? `<button type="button" class="amber row" style="gap:3px;font-size:11px;font-weight:650;text-transform:none;letter-spacing:0;" data-action="goto-triage">${unsortedCount} Unsorted ${icon('arrow-right', 12)}</button>`
+          : `<button type="button" class="muted row" style="gap:3px;font-size:11px;font-weight:600;text-transform:none;letter-spacing:0;" data-action="goto-log">Full Log ${icon('arrow-right', 12)}</button>`}
       </div>
       <div>${rowsHtml}</div>
     </div>
@@ -576,16 +596,8 @@ function renderMiniLogCard(metrics) {
 }
 
 function renderToday(metrics) {
-  const sampleBanner = state.isSampleData
-    ? `
-      <div class="sample-banner" role="status">
-        <span class="sample-banner-text">${icon('sparkles', 14)}<span>Sample IITD month · Start fresh ₹0</span></span>
-        <button type="button" class="sample-banner-btn" data-action="start-fresh">Start fresh</button>
-      </div>
-    `
-    : '';
-
   const rs = metrics.routineSummary;
+  const safeInt = Math.round(metrics.safeToSpendToday).toLocaleString('en-IN');
   const safeTone = metrics.dailyRoutineRemaining < 0 ? 'terracotta' : '';
   const weekly = metrics.weeklyCampus;
   const weeklyTone = weekly.status === 'over' ? 'is-terracotta' : weekly.status === 'watch' ? 'is-amber' : 'is-sage';
@@ -626,18 +638,6 @@ function renderToday(metrics) {
     ? `${formatINR(Math.abs(party.remaining))} over pot`
     : `~${party.nightsLeft} Delhi ${party.nightsLeft === 1 ? 'night' : 'nights'} left`;
 
-  const setupBanner = !isSyncConfigured(syncCfg)
-    ? `
-      <button type="button" class="setup-banner" data-action="open-cloud-sheet">
-        <span class="row" style="gap:8px;min-width:0;">
-          ${icon('qr', 16)}
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Connect Mac ↔ iPhone &amp; UPI</span>
-        </span>
-        <span class="sage row" style="gap:4px;font-size:11.5px;font-weight:700;flex-shrink:0;white-space:nowrap;">Setup ${icon('arrow-right', 12)}</span>
-      </button>
-    `
-    : '';
-
   const pending = state.pendingPayment;
   const pendingBanner = pending
     ? `
@@ -657,42 +657,66 @@ function renderToday(metrics) {
     `
     : '';
 
-  return `
-    <section class="view active" data-view="today">
-      ${renderHeader('Money OS')}
-      ${pendingBanner}
-      ${sampleBanner}
-      ${setupBanner}
+  const sampleFooter = state.isSampleData
+    ? `<button type="button" class="zen-footer-note" data-action="start-fresh">Sample IITD data · Start fresh ₹0</button>`
+    : '';
 
-      <div class="hero-card compact hero-routines">
-        <div class="routine-grid">
-          <div class="routine-tile">
-            <span class="routine-name">${esc(rs.campusMess.label)}</span>
-            <span class="routine-rem ${rs.campusMess.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.campusMess.remaining))}</span>
-            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.campusMess.perDay)))}/day left</span>
-          </div>
-          <div class="routine-tile">
-            <span class="routine-name">${esc(rs.sdaFood.label)}</span>
-            <span class="routine-rem ${rs.sdaFood.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.sdaFood.remaining))}</span>
-            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.sdaFood.perDay)))}/day left</span>
-          </div>
-          <div class="routine-tile">
-            <span class="routine-name">${esc(rs.partyRoutine.label)}</span>
-            <span class="routine-rem ${rs.partyRoutine.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.partyRoutine.remaining))}</span>
-            <span class="routine-sub">~${esc(rs.partyRoutine.nightsLeft)} Delhi nights</span>
-          </div>
-          <div class="routine-tile">
-            <span class="routine-name">Auto &amp; Other</span>
-            <span class="routine-rem ${rs.dailyOther.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.dailyOther.remaining))}</span>
-            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.dailyOther.perDay)))}/day left</span>
-          </div>
+  return `
+    <section class="view active" data-view="today" style="gap:10px;">
+      ${renderZenTopbar()}
+      ${pendingBanner}
+
+      <div class="zen-hero">
+        <span class="zen-eyebrow">Safe to spend today</span>
+        <div class="zen-amount">
+          <span class="zen-cur">₹</span>
+          <span class="zen-int ${safeTone}">${esc(safeInt)}</span>
         </div>
-        <div class="hero-safe-footer">
-          <div class="hero-safe-left">
-            <span class="eyebrow">Safe to spend today</span>
-            <span class="hero-safe-num ${safeTone}">${esc(formatINR(metrics.safeToSpendToday))}</span>
+        <span class="zen-hairline" aria-hidden="true">
+          <span class="zen-hairline-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></span>
+        </span>
+        <button type="button" class="zen-whisper-btn" data-action="zen-toggle-routines" aria-expanded="${ui.zenRoutinesOpen}">
+          <span>Campus ${esc(formatINR(rs.campusMess.remaining))} · SDA ${esc(formatINR(rs.sdaFood.remaining))} · Party ~${esc(rs.partyRoutine.nightsLeft)} ${rs.partyRoutine.nightsLeft === 1 ? 'night' : 'nights'}</span>
+          ${icon(ui.zenRoutinesOpen ? 'chevron-up' : 'chevron-down', 12)}
+        </button>
+
+        <div class="zen-routines-drawer${ui.zenRoutinesOpen ? ' open' : ''}">
+          <div class="routine-grid">
+            <div class="routine-tile">
+              <span class="routine-name">${esc(rs.campusMess.label)}</span>
+              <span class="routine-rem ${rs.campusMess.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.campusMess.remaining))}</span>
+              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.campusMess.perDay)))}/day left</span>
+            </div>
+            <div class="routine-tile">
+              <span class="routine-name">${esc(rs.sdaFood.label)}</span>
+              <span class="routine-rem ${rs.sdaFood.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.sdaFood.remaining))}</span>
+              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.sdaFood.perDay)))}/day left</span>
+            </div>
+            <div class="routine-tile">
+              <span class="routine-name">${esc(rs.partyRoutine.label)}</span>
+              <span class="routine-rem ${rs.partyRoutine.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.partyRoutine.remaining))}</span>
+              <span class="routine-sub">~${esc(rs.partyRoutine.nightsLeft)} Delhi nights</span>
+            </div>
+            <div class="routine-tile">
+              <span class="routine-name">Auto &amp; Other</span>
+              <span class="routine-rem ${rs.dailyOther.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.dailyOther.remaining))}</span>
+              <span class="routine-sub">${esc(formatINR(Math.max(0, rs.dailyOther.perDay)))}/day left</span>
+            </div>
           </div>
-          <span class="hero-safe-formula">Daily routines (${esc(formatINR(Math.max(0, metrics.dailyRoutineRemaining)))}) ÷ ${metrics.daysRemaining}d · Party separate</span>
+          <div class="grid-3">
+            <div class="kpi-tile">
+              <span class="kpi-label">Remaining</span>
+              <span class="kpi-val ${metrics.totalRemaining < 0 ? 'terracotta' : ''}">${esc(formatINR(metrics.totalRemaining))}</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Surplus</span>
+              <span class="kpi-val ${metrics.projectedMonthEndSurplus < 0 ? 'terracotta' : 'sage'}">${esc(formatINR(metrics.projectedMonthEndSurplus))}</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Save Rate</span>
+              <span class="kpi-val">${esc(metrics.savingsRate)}%</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -700,54 +724,58 @@ function renderToday(metrics) {
 
       ${renderMiniLogCard(metrics)}
 
-      <div class="card">
-        <div class="pace-row">
-          <span class="card-title">Weekly Campus Pace</span>
-          <span class="status-pill ${weeklyTone}">${esc(weeklyLabel)}</span>
-        </div>
-        <div class="row-between mb-8">
-          <span class="num" style="font-size:13.5px;font-weight:650;">${esc(formatINR(weekly.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(weekly.target))}</span></span>
-          <span class="muted" style="font-size:12px;">${esc(weeklySub)}</span>
-        </div>
-        <div class="progress-track thin">
-          <div class="progress-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header" style="margin-bottom:8px;">
+      <div class="zen-pulse-card">
+        <button type="button" class="zen-pulse-head" data-action="zen-toggle-pulse" aria-expanded="${ui.zenPulseOpen}">
+          <span class="num">Month Pulse · ${esc(weeklyLabel)} · ${rfCount}/3 locked</span>
+          ${icon(ui.zenPulseOpen ? 'chevron-up' : 'chevron-down', 15)}
+        </button>
+        <div class="zen-pulse-body${ui.zenPulseOpen ? ' open' : ''}">
           <div>
-            <div class="card-title">1st-of-Month Ring-Fence</div>
-            <div class="muted num" style="font-size:12px;margin-top:2px;">${esc(formatINR(metrics.ringFenceTotal))} locked priority</div>
-          </div>
-          <span class="status-pill ${rfCount === 3 ? 'is-sage' : 'is-neutral'} num">${rfCount} / 3 locked</span>
-        </div>
-        <div class="progress-track thin mb-8">
-          <div class="progress-fill is-sage" style="width:${rfPct}%;"></div>
-        </div>
-        <div>${rfRows}</div>
-      </div>
-
-      <div class="card">
-        <div class="card-header" style="margin-bottom:8px;">
-          <div class="row">
-            <span class="bucket-icon">${icon('moon', 17)}</span>
-            <div>
-              <div class="card-title">Party-Night Pot</div>
-              <div class="muted" style="font-size:12px;">Delhi outings, liquor &amp; split Uber</div>
+            <div class="row-between mb-8">
+              <span style="font-size:13px;font-weight:600;">Weekly Campus Pace</span>
+              <span class="status-pill ${weeklyTone}">${esc(weeklyLabel)}</span>
+            </div>
+            <div class="row-between mb-8">
+              <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(weekly.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(weekly.target))}</span></span>
+              <span class="muted" style="font-size:11.5px;">${esc(weeklySub)}</span>
+            </div>
+            <div class="progress-track thin">
+              <div class="progress-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></div>
             </div>
           </div>
-          <span class="status-pill ${party.over ? 'is-terracotta' : 'is-neutral'} num">${esc(nightsText)}</span>
+
+          <div class="divider" style="margin:4px 0;"></div>
+
+          <div>
+            <div class="row-between mb-8">
+              <span style="font-size:13px;font-weight:600;">1st-of-Month Ring-Fence</span>
+              <span class="muted num" style="font-size:11.5px;">${esc(formatINR(metrics.ringFenceTotal))} · ${rfCount}/3</span>
+            </div>
+            <div class="progress-track thin mb-8">
+              <div class="progress-fill is-sage" style="width:${rfPct}%;"></div>
+            </div>
+            <div>${rfRows}</div>
+          </div>
+
+          <div class="divider" style="margin:4px 0;"></div>
+
+          <div>
+            <div class="row-between mb-8">
+              <span style="font-size:13px;font-weight:600;">Party-Night Pot</span>
+              <span class="status-pill ${party.over ? 'is-terracotta' : 'is-neutral'} num">${esc(nightsText)}</span>
+            </div>
+            <div class="row-between mb-8">
+              <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(Math.max(0, party.remaining)))} left</span>
+              <span class="muted num" style="font-size:11.5px;">${esc(formatINR(party.spent))} / ${esc(formatINR(party.cap))}</span>
+            </div>
+            <div class="progress-track thin">
+              <div class="progress-fill ${partyTone}" style="width:${clampPct(party.pct)}%;"></div>
+            </div>
+          </div>
         </div>
-        <div class="row-between mb-8">
-          <span class="num" style="font-size:13.5px;font-weight:650;">${esc(formatINR(Math.max(0, party.remaining)))} left</span>
-          <span class="muted num" style="font-size:12px;">${esc(formatINR(party.spent))} / ${esc(formatINR(party.cap))}</span>
-        </div>
-        <div class="progress-track thin">
-          <div class="progress-fill ${partyTone}" style="width:${clampPct(party.pct)}%;"></div>
-        </div>
-        <div class="muted" style="font-size:11.5px;margin-top:8px;">Kept separate so parties never inflate weekday safe-to-spend.</div>
       </div>
+
+      ${sampleFooter}
     </section>
   `;
 }
@@ -1971,43 +1999,39 @@ function renderSheet() {
 function syncKeypadTrayLive() {
   const slider = document.getElementById('kp-amt-slider');
   const amtInput = document.getElementById('kp-custom-amt');
-  if (slider) slider.value = String(Math.min(1500, Math.max(0, ui.kpTrayTotal)));
+  const amt = ui.kpTrayTotal;
+  if (slider) slider.value = String(Math.min(1500, Math.max(0, amt)));
   if (amtInput && document.activeElement !== amtInput) {
-    amtInput.value = ui.kpTrayTotal > 0 ? String(ui.kpTrayTotal) : '';
+    amtInput.value = amt > 0 ? String(amt) : '';
   }
-  const box = document.getElementById('kp-tray-box');
-  if (!box) return;
+
   const section = getActiveKeypadSection();
-  if (ui.kpTrayTotal <= 0) {
-    box.className = '';
-    box.innerHTML = section.mode === 'brackets'
-      ? `<div class="muted" style="font-size:11.5px;text-align:center;margin-top:2px;">Stack <strong>+₹50/+₹20/+₹10</strong>, slide an amount, or toggle <strong>Dump?</strong></div>`
-      : '';
-    return;
+  const amtEl = document.getElementById('zen-pad-amt');
+  if (amtEl) {
+    amtEl.textContent = formatINR(amt);
+    amtEl.classList.toggle('is-zero', amt === 0);
   }
-  const metaText = ui.kpUnsorted
-    ? 'Goes to Nightly Sort Queue'
-    : (ui.kpTrayParts.length > 1
+  const clearWrap = document.getElementById('zen-pad-clear-wrap');
+  if (clearWrap) {
+    clearWrap.innerHTML = amt > 0
+      ? `<button type="button" class="zen-pad-clear" data-action="kp-tray-clear" aria-label="Clear amount">${icon('x', 13)}</button>`
+      : '';
+  }
+  const noteEl = document.getElementById('zen-pad-note');
+  if (noteEl) {
+    noteEl.textContent = ui.kpTrayParts.length > 1
       ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
-      : (BUCKET_MAP[section.bucketId]?.shortName || ''));
-  box.className = 'kp-tray';
-  box.innerHTML = `
-    <div class="kp-tray-top">
-      <div style="min-width:0;">
-        <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
-        <div class="kp-tray-meta" id="kp-tray-meta">${esc(metaText)}</div>
-      </div>
-      <div class="kp-tray-actions">
-        <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
-        <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
-      </div>
-    </div>
-    <div class="kp-pay-row">
-      <span class="muted" style="font-size:11px;font-weight:600;margin-right:auto;">Or pay via:</span>
-      <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="phonepe">${icon('send', 12)} PhonePe</button>
-      <button type="button" class="pay-app-btn" data-action="open-pay-sheet" data-app="gpay">${icon('wallet', 12)} GPay</button>
-    </div>
-  `;
+      : ui.kpUnsorted
+        ? 'Unsorted · goes to Nightly Sort Queue'
+        : amt > 0
+          ? (BUCKET_MAP[section.bucketId]?.shortName || section.label)
+          : 'Tap +₹50 / +₹20 or Presets below';
+  }
+  const suf = amt > 0 ? ` ${formatINR(amt)}` : '';
+  const logBtn = document.getElementById('zen-cta-log-btn');
+  if (logBtn) logBtn.textContent = amt > 0 ? `Log${suf}` : 'Log';
+  const payBtn = document.getElementById('zen-cta-pay-btn');
+  if (payBtn) payBtn.textContent = amt > 0 ? `Pay${suf}` : 'Pay';
 }
 
 function addCustomTagToSheet() {
@@ -2491,6 +2515,22 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    // --- Zen Progressive-Disclosure Toggles ---
+    case 'zen-toggle-routines':
+      ui.zenRoutinesOpen = !ui.zenRoutinesOpen;
+      render();
+      break;
+
+    case 'zen-toggle-more':
+      ui.zenMoreOpen = !ui.zenMoreOpen;
+      render();
+      break;
+
+    case 'zen-toggle-pulse':
+      ui.zenPulseOpen = !ui.zenPulseOpen;
+      render();
+      break;
+
     // --- Keypad Controls ---
     case 'kp-tab': {
       ui.kpSection = actionEl.dataset.section || 'nightmess';
@@ -2525,7 +2565,10 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'kp-tray-log': {
-      if (ui.kpTrayTotal <= 0) return;
+      if (ui.kpTrayTotal <= 0) {
+        openNewTxSheet();
+        return;
+      }
       const section = getActiveKeypadSection();
       const total = ui.kpTrayTotal;
       const prev = cloneState(state);

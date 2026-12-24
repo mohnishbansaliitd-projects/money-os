@@ -34,6 +34,8 @@ const PATHS = {
   rotate: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/>',
   'chevron-left': '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
   'chevron-right': '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  'chevron-down': '<path d="M6 9.5l6 6 6-6"/>',
+  'chevron-up': '<path d="M6 14.5l6-6 6 6"/>',
   bag: '<path d="M6 8h12l1 11.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19.5L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
   trending: '<path d="M4 16.5l5.5-5.5 3.8 3.8L20 8"/><path d="M15 8h5v5"/>',
   wallet: '<rect x="3" y="6" width="18" height="13" rx="2.2"/><path d="M16 12.5h5"/><circle cx="16.5" cy="12.5" r="0.8" fill="currentColor" stroke="none"/><path d="M5.5 6l10.2-2.2A1.5 1.5 0 0 1 17.5 5.3V6"/>',

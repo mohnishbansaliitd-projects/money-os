@@ -129,3 +129,11 @@ Beyond the base contract, `styles.css` includes optional semantic helpers:
 - **Pending Payment Banner:** `.pending-pay-card` (sage-tinted hairline card on `Today`), `.pending-pay-top`, `.pending-pay-title`, `.pending-pay-sub`, `.pending-pay-actions`.
 - **Keypad Pay Row:** `.kp-header-actions` (`Pay / Regulars` + `Full Sheet`), `.kp-pay-row` inside `.kp-tray`, `.pay-app-btn` (`36px` hairline PhonePe/GPay pills).
 - **Pay & Saved IITD Regulars Sheet:** `.payee-list`, `.payee-card` (`.selected` crisp `--ink` inset ring), `.payee-info`/`.payee-name`/`.payee-meta`, `.payee-badge` (`.is-verified` sage, `.is-set` neutral, `.is-empty` amber), `.pay-cta-grid` (`48px` dual CTAs), `.scan-btn`, `.camera-preview-wrap`/`.camera-video`, `.npci-note`.
+
+## 12. v6 Radical Minimalism ("Calm Unlock" — Cash App × Dime × Apple Wallet)
+`Today` shifts from stacked bordered cards to frameless editorial breathing room + progressive disclosure drawers (v1–v5 classes preserved for `Insights`, `Goals`, `Log`, and half-sheets):
+- **Frameless Topbar:** `.zen-topbar`, `.zen-month-btn` (borderless `Dec 2026 ▾`), `.zen-top-actions`, `.zen-icon-btn` (2 quiet triggers with floating `.sync-dot`).
+- **Frameless Hero:** `.zen-hero`, `.zen-eyebrow`, `.zen-amount` (`.zen-cur` `26px` muted + `.zen-int` `54px` bold tight `-0.04em`), `.zen-hairline` (`2px` centered `180px` pace meter), `.zen-whisper-btn` (1-line summary unlocking `.zen-routines-drawer.open`).
+- **Single-Focus Action Pad:** `.zen-pad` (`22px` radius, zero nested boxes), `.zen-cat-bar`/`.zen-cat-btn` (`.active` underline tab bar), `.zen-pad-display` (`.zen-pad-amt-row`, `.zen-pad-amt`, `.zen-pad-clear`, `.zen-pad-note`), `.zen-brackets`/`.zen-b-btn` (`+₹50` / `+₹20` / `+₹10`, `52px`), `.zen-cta-row` (`Log` solid `--ink` pill + `Pay` outlined pill), `.zen-more-toggle` unlocking `.zen-more-drawer.open` (presets, Yulu, slider, `#tag`, `Dump?`).
+- **Quiet Below-the-Fold Strips:** `.zen-today-strip`/`.zen-strip-head`/`.zen-strip-row`, `.zen-pulse-card`/`.zen-pulse-head`/`.zen-pulse-body.open`, `.zen-footer-note` (ultra-quiet bottom sample-data pill).
+- **Polish:** `#pay-amount-input` adds `padding-right: 4px; min-width: 1.4ch;` so rightmost digits never clip.
