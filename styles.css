@@ -4402,6 +4402,181 @@ ol {
   -webkit-user-select: none;
 }
 
+/* ==========================================================================
+   v8 — Smart Daily Budget Hero & In-App Campus QR Scanner
+   ========================================================================== */
+
+/* 1. Hero Daily Budget Sub-line */
+.zen-today-sub {
+  margin-top: 6px;
+  font-family: var(--num-font);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.zen-today-sub.is-over {
+  color: var(--terracotta);
+  font-weight: 600;
+}
+
+/* 2. In-App QR Scanner Stage */
+.qr-scanner-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 260px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0B0B0C;
+  border: 1px solid var(--border);
+}
+
+.qr-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.qr-reticle {
+  --ret-color: rgba(250, 249, 246, 0.92);
+  --ret-len: 22px;
+  --ret-thick: 2px;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(56%, 168px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  background:
+    linear-gradient(var(--ret-color), var(--ret-color)) top left / var(--ret-len) var(--ret-thick) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) top left / var(--ret-thick) var(--ret-len) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) top right / var(--ret-len) var(--ret-thick) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) top right / var(--ret-thick) var(--ret-len) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) bottom left / var(--ret-len) var(--ret-thick) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) bottom left / var(--ret-thick) var(--ret-len) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) bottom right / var(--ret-len) var(--ret-thick) no-repeat,
+    linear-gradient(var(--ret-color), var(--ret-color)) bottom right / var(--ret-thick) var(--ret-len) no-repeat;
+  transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out);
+}
+
+.qr-reticle.is-locked {
+  --ret-color: #4E9A84;
+  transform: translate(-50%, -50%) scale(0.95);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .qr-reticle.is-scanning {
+    animation: qrReticlePulse 1.6s var(--ease-out) infinite;
+  }
+
+  @keyframes qrReticlePulse {
+    0%, 100% {
+      opacity: 0.92;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    50% {
+      opacity: 0.58;
+      transform: translate(-50%, -50%) scale(0.97);
+    }
+  }
+}
+
+.qr-scan-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.qr-scan-actions .btn {
+  min-height: 38px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 3. QR Match & Batch Setup UI */
+.qr-match-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--sage-soft);
+  border: 1px solid var(--sage);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.qr-match-banner.is-new {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.qr-save-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.qr-save-toggle input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--sage);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.qr-batch-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.qr-batch-banner strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .qr-scan-actions .btn:active,
+  .qr-save-toggle:active {
+    transform: scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

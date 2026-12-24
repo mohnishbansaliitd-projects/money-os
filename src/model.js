@@ -621,9 +621,9 @@ export function createSampleState(refDate = new Date()) {
     ],
     // Safe templates ONLY — pa is intentionally empty so no fake UPI IDs hit real strangers
     savedPayees: [
-      { id: 'payee_nightmess', name: 'Night Mess', pa: '', pn: 'Night Mess IITD', bucketId: 'campus', tags: ['#night-mess', '#campus'], rawParams: {}, updatedAt: stamp },
-      { id: 'payee_nescafe', name: 'Nescafe IITD', pa: '', pn: 'Nescafe IITD', bucketId: 'campus', tags: ['#nescafe', '#campus'], rawParams: {}, updatedAt: stamp },
-      { id: 'payee_sda', name: 'SDA Momos / Snacks', pa: '', pn: 'SDA Market', bucketId: 'sda', tags: ['#sda', '#momos'], rawParams: {}, updatedAt: stamp },
+      { id: 'payee_nightmess', name: 'Night Mess', pa: '', pn: 'Night Mess IITD', bucketId: 'campus', tags: ['#night-mess', '#campus'], rawParams: {}, smsAliases: ['night mess'], scannedAt: null, updatedAt: stamp },
+      { id: 'payee_nescafe', name: 'Nescafe IITD', pa: '', pn: 'Nescafe IITD', bucketId: 'campus', tags: ['#nescafe', '#campus'], rawParams: {}, smsAliases: ['nescafe'], scannedAt: null, updatedAt: stamp },
+      { id: 'payee_sda', name: 'SDA Momos / Snacks', pa: '', pn: 'SDA Market', bucketId: 'sda', tags: ['#sda', '#momos'], rawParams: {}, smsAliases: ['sda momos'], scannedAt: null, updatedAt: stamp },
     ],
     pendingPayment: null,
     rolloverHistory: [],
@@ -1144,6 +1144,22 @@ function sanitizeRawParams(raw) {
   return out;
 }
 
+function normalizeSmsAliases(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export function upsertSavedPayee(state, payee) {
   const name = String(payee?.name || payee?.pn || '').trim();
   if (!name) return state;
@@ -1153,6 +1169,18 @@ export function upsertSavedPayee(state, payee) {
   const pn = typeof payee?.pn === 'string' && payee.pn.trim() ? payee.pn.trim() : name;
   const tags = normalizeTagsList(payee?.tags);
   const rawParams = sanitizeRawParams(payee?.rawParams);
+  const prev = Array.isArray(state.savedPayees) ? state.savedPayees : [];
+  const existing = prev.find((p) => p.id === id);
+  const smsAliases =
+    payee?.smsAliases !== undefined
+      ? normalizeSmsAliases(payee.smsAliases)
+      : normalizeSmsAliases(existing?.smsAliases);
+  const scannedAt =
+    payee?.scannedAt !== undefined
+      ? typeof payee.scannedAt === 'string' && payee.scannedAt.trim()
+        ? payee.scannedAt.trim()
+        : null
+      : existing?.scannedAt || null;
   const stamp = nowISO();
 
   const entry = {
@@ -1163,18 +1191,30 @@ export function upsertSavedPayee(state, payee) {
     bucketId,
     tags,
     rawParams,
+    smsAliases,
+    scannedAt,
     updatedAt: stamp,
   };
 
-  const prev = Array.isArray(state.savedPayees) ? state.savedPayees : [];
-  const exists = prev.some((p) => p.id === id);
-  const next = exists ? prev.map((p) => (p.id === id ? entry : p)) : [...prev, entry];
+  const next = existing ? prev.map((p) => (p.id === id ? entry : p)) : [...prev, entry];
 
   return {
     ...state,
     updatedAt: stamp,
     savedPayees: next,
   };
+}
+
+export function shouldAutoClearPendingForSms(pendingPayment, parsedItems, nowMs = Date.now()) {
+  if (!pendingPayment || typeof pendingPayment !== 'object') return false;
+  const targetAmt = Math.round(Number(pendingPayment.amount) || 0);
+  if (targetAmt <= 0) return false;
+  const createdMs = Number(pendingPayment.createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  const elapsed = nowMs - createdMs;
+  if (elapsed < 0 || elapsed > 15 * 60 * 1000) return false;
+  if (!Array.isArray(parsedItems) || parsedItems.length === 0) return false;
+  return parsedItems.some((item) => Math.round(Number(item?.amount) || 0) === targetAmt);
 }
 
 export function deleteSavedPayee(state, id) {
@@ -1353,16 +1393,31 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     .filter((s) => s && s.active !== false && s.lastLoggedMonth !== monthKey)
     .reduce((sum, s) => sum + Math.max(0, Math.round(Number(s.amount) || 0)), 0);
 
-  // Strictly Daily Routines (minus unlogged active subs) ÷ days left
-  const safeToSpendExact =
-    monthKey < refMonth
-      ? 0
-      : Math.max(0, Math.round((dailyRoutineRemaining - unloggedSubsTotal) / Math.max(1, daysRemaining)));
+  // Locked start-of-day daily budget minus today's routine spend (1-for-1 drop!)
+  const campusIdSet = new Set(CAMPUS_IDS);
+  let todayRoutineSpent = 0;
+  if (monthKey === refMonth) {
+    for (const tx of monthTxs) {
+      if (tx.date === refISO && campusIdSet.has(tx.bucketId)) {
+        todayRoutineSpent += getNetAmount(tx);
+      }
+    }
+  }
+  const spentBeforeToday = dailyRoutineSpent - todayRoutineSpent;
+  let dailyBudgetToday = 0;
+  let safeToSpendToday = 0;
+  let overTodayBy = 0;
+  if (monthKey >= refMonth) {
+    const startOfDayRoutineRem = dailyRoutineCap - spentBeforeToday - unloggedSubsTotal;
+    dailyBudgetToday = Math.max(0, Math.round(startOfDayRoutineRem / Math.max(1, daysRemaining)));
+    const safeToSpendTodayRaw = dailyBudgetToday - todayRoutineSpent;
+    safeToSpendToday = Math.max(0, safeToSpendTodayRaw);
+    overTodayBy = safeToSpendTodayRaw < 0 ? Math.abs(safeToSpendTodayRaw) : 0;
+  }
+  const safeToSpendExact = safeToSpendToday;
   const safeToSpendRounded = Math.round(safeToSpendExact / 50) * 50;
-  const safeToSpendToday = safeToSpendExact;
 
   // Copilot-style cumulative pacing curve (day 1..currentDay)
-  const campusIdSet = new Set(CAMPUS_IDS);
   const routineSpendByDay = new Float64Array(daysInMonth + 1);
   for (const tx of monthTxs) {
     if (!campusIdSet.has(tx.bucketId)) continue;
@@ -1610,6 +1665,9 @@ export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate
     safeToSpendToday,
     safeToSpendExact,
     safeToSpendRounded,
+    dailyBudgetToday,
+    todayRoutineSpent,
+    overTodayBy,
     unloggedSubsTotal,
     pacingSeries,
     sankeyFlow,
@@ -1943,6 +2001,8 @@ export function validateAndNormalizeState(parsed) {
             bucketId: BUCKET_MAP[p.bucketId] ? p.bucketId : 'campus',
             tags: normalizeTagsList(p.tags),
             rawParams: sanitizeRawParams(p.rawParams),
+            smsAliases: normalizeSmsAliases(p.smsAliases),
+            scannedAt: typeof p.scannedAt === 'string' && p.scannedAt.trim() ? p.scannedAt.trim() : null,
             updatedAt: typeof p.updatedAt === 'string' && tsOf(p.updatedAt) > 0 ? p.updatedAt : fallbackStamp,
           };
         })

@@ -146,3 +146,8 @@ Beyond the base contract, `styles.css` includes optional semantic helpers:
 - **Hero Pacing Curve (`Ref 01 — Copilot Money`):** `.zen-pace-wrap` (`max-width: 220px`), `.zen-pace-svg` (`36px` tall), `.pace-ideal` (dotted hairline), `.pace-actual` (`.is-sage` / `.is-amber` / `.is-terracotta`), `.pace-dot`.
 - **Refund / Repayment Netting (`Ref 08 — Fold Money`):** `.refund-badge` (`₹500 back`), `.tx-amount-sub` (strikethrough original figure), `.refund-section`, `.refund-row`, `.refund-form`.
 - **Sankey Flow & Privacy Eye (`Ref 11 — Monarch Money`):** `.sankey-card`, `.sankey-wrap`, `.sankey-svg`, `.sankey-ribbon` (`.is-dimmed` `0.18` / `.is-active` `0.96`, `160ms` opacity), `.sankey-detail`, `.privacy-toggle`, and `[data-privacy="true"] .privacy-val` (`filter: blur(6.5px); transition: filter 160ms ease-out; user-select: none;`).
+
+## 14. v8 Components (Smart Daily Budget & In-App Campus QR Scanner)
+- **Hero Daily Budget Sub-line:** `.zen-today-sub` (`12px` muted tabular sub-line beneath hero figure; `.is-over` switches to `--terracotta`).
+- **In-App QR Scanner Stage:** `.qr-scanner-stage` (`#0B0B0C`, `4/3`, `max-height: 260px`, `16px` radius), `.qr-video` (`object-fit: cover`), `.qr-reticle` (4-corner white hairline bracket overlay with `.is-scanning` gentle pulse respecting `prefers-reduced-motion` and `.is-locked` sage snap), `.qr-scan-actions` (pill buttons underneath viewfinder).
+- **QR Match & Batch Setup:** `.qr-match-banner` (sage-tinted recognition confirmation; `.is-new` neutral variant), `.qr-save-toggle` (compact inline checkbox row), `.qr-batch-banner` (batch-scan status strip).

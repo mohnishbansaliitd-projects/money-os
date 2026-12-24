@@ -47,6 +47,7 @@ import {
   setPendingPayment,
   confirmPendingPayment,
   cancelPendingPayment,
+  shouldAutoClearPendingForSms,
   getRefundedTotal,
   getNetAmount,
   addTransactionRefund,
@@ -59,7 +60,14 @@ import {
   parseUpiQRString,
   buildUpiPaymentURL,
   formatPayeeBadge,
+  findSavedPayeeByQR,
+  guessBucketFromQR,
 } from './upi_pay.js';
+
+import {
+  decodeQRFromVideo,
+  decodeQRFromImageFile,
+} from './qr_decode.js';
 
 import {
   SAMPLE_UPI_SMS,
@@ -181,13 +189,13 @@ function clampPct(pct) {
 
 function amountInputStyle(val) {
   const len = Math.max(1, String(val ?? '').length || 1);
-  return `width:${Math.min(9, len + 0.5).toFixed(2)}ch;`;
+  return `width:${Math.min(10, Math.max(2.0, len * 1.1 + 1.0)).toFixed(2)}ch;`;
 }
 
 function syncAmountInputWidth(el, val) {
   if (!el) return;
   const len = Math.max(1, String(val ?? '').length || 1);
-  el.style.width = `${Math.min(9, len + 0.5).toFixed(2)}ch`;
+  el.style.width = `${Math.min(10, Math.max(2.0, len * 1.1 + 1.0)).toFixed(2)}ch`;
 }
 
 const ROLLOVER_LABELS = {
@@ -251,15 +259,18 @@ const ui = {
   lastUndo: null,
 };
 
-// Active camera stream for optional QR scanner (always stopped on close/tab switch)
+// Active camera stream for offline-compatible QR scanner (always stopped on close/tab switch/hidden)
 let scanStream = null;
 let scanLoopTimer = null;
+let scanDecoding = false;
+const scanScratchCanvas = document.createElement('canvas');
 
 function stopScanCamera() {
   if (scanLoopTimer) {
     clearInterval(scanLoopTimer);
     scanLoopTimer = null;
   }
+  scanDecoding = false;
   if (scanStream) {
     try {
       scanStream.getTracks().forEach((t) => t.stop());
@@ -267,6 +278,16 @@ function stopScanCamera() {
     scanStream = null;
   }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && scanStream) {
+    stopScanCamera();
+    if (ui.sheet?.type === 'pay') {
+      ui.sheet.cameraActive = false;
+      renderSheet();
+    }
+  }
+});
 
 // DOM refs
 const viewRoot = document.getElementById('view-root');
@@ -490,6 +511,9 @@ function renderZenTopbar() {
         <button type="button" class="zen-icon-btn" style="padding:0 4px;min-width:26px;height:32px;" data-action="next-month" aria-label="Next month">${icon('chevron-right', 15)}</button>
       </div>
       <div class="zen-top-actions">
+        <button type="button" class="zen-icon-btn" data-action="open-scan-pay" aria-label="Scan QR to pay">
+          ${icon('scan', 17)}
+        </button>
         ${renderPrivacyButton()}
         <button type="button" class="zen-icon-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
           ${icon('refresh', 17)}
@@ -650,16 +674,23 @@ function renderMiniLogCard(metrics) {
 
 function renderToday(metrics) {
   const rs = metrics.routineSummary;
-  const roundedVal = Number.isFinite(metrics.safeToSpendRounded) ? metrics.safeToSpendRounded : metrics.safeToSpendToday;
   const exactVal = Number.isFinite(metrics.safeToSpendExact) ? metrics.safeToSpendExact : metrics.safeToSpendToday;
-  const safeInt = Math.round(roundedVal).toLocaleString('en-IN');
-  const safeTone = metrics.dailyRoutineRemaining < 0 ? 'terracotta' : '';
+  const dailyBudget = Number.isFinite(metrics.dailyBudgetToday) ? metrics.dailyBudgetToday : exactVal;
+  const todayRoutine = Number.isFinite(metrics.todayRoutineSpent) ? metrics.todayRoutineSpent : 0;
+  const overBy = Math.max(0, Number(metrics.overTodayBy) || 0);
+  const safeInt = Math.round(metrics.safeToSpendToday).toLocaleString('en-IN');
+  const safeTone = (overBy > 0 || metrics.dailyRoutineRemaining < 0) ? 'terracotta' : '';
+  const todaySubHtml = overBy > 0
+    ? `<div class="zen-today-sub is-over"><span class="privacy-val">${esc(formatINR(overBy))}</span> over today's <span class="privacy-val">${esc(formatINR(dailyBudget))}</span> budget</div>`
+    : `<div class="zen-today-sub"><span class="privacy-val">${esc(formatINR(todayRoutine))}</span> of <span class="privacy-val">${esc(formatINR(dailyBudget))}</span> daily budget</div>`;
   const weekly = metrics.weeklyCampus;
   const weeklyTone = weekly.status === 'over' ? 'is-terracotta' : weekly.status === 'watch' ? 'is-amber' : 'is-sage';
   const latestPace = (metrics.pacingSeries || []).slice(-1)[0];
-  const paceStatus = latestPace && latestPace.ideal > 0
-    ? (latestPace.actual > latestPace.ideal * 1.05 ? 'terracotta' : latestPace.actual > latestPace.ideal * 0.9 ? 'amber' : 'sage')
-    : 'sage';
+  const paceStatus = overBy > 0
+    ? 'terracotta'
+    : latestPace && latestPace.ideal > 0
+      ? (latestPace.actual > latestPace.ideal * 1.05 ? 'terracotta' : latestPace.actual > latestPace.ideal * 0.9 ? 'amber' : 'sage')
+      : 'sage';
   const weeklyLabel = weekly.status === 'over' ? 'Over pace' : weekly.status === 'watch' ? 'Watch pace' : 'On pace';
   const weeklySub = weekly.remaining >= 0
     ? `${formatINR(weekly.remaining)} buffer left this week`
@@ -728,9 +759,10 @@ function renderToday(metrics) {
       <div class="zen-hero">
         <span class="zen-eyebrow">Safe to spend today</span>
         <div class="zen-amount privacy-val">
-          <span class="zen-cur">~₹</span>
+          <span class="zen-cur">₹</span>
           <span class="zen-int ${safeTone}">${esc(safeInt)}</span>
         </div>
+        ${todaySubHtml}
         ${renderHeroPacingCurve(metrics.pacingSeries, paceStatus)}
         <button type="button" class="zen-whisper-btn" data-action="zen-toggle-routines" aria-expanded="${ui.zenRoutinesOpen}">
           <span>Campus <span class="privacy-val">${esc(formatINR(rs.campusMess.remaining))}</span> · SDA <span class="privacy-val">${esc(formatINR(rs.sdaFood.remaining))}</span> · Party ~${esc(rs.partyRoutine.nightsLeft)} ${rs.partyRoutine.nightsLeft === 1 ? 'night' : 'nights'}</span>
@@ -774,8 +806,8 @@ function renderToday(metrics) {
               <span class="kpi-val">${esc(metrics.savingsRate)}%</span>
             </div>
           </div>
-          <div class="muted num" style="font-size:11px;text-align:center;margin-top:8px;">
-            Exact safe buffer: <strong class="privacy-val">${esc(formatINR(exactVal))}</strong>/day${metrics.unloggedSubsTotal > 0 ? ` · Includes <span class="privacy-val">${esc(formatINR(metrics.unloggedSubsTotal))}</span> unlogged subscriptions reserved` : ''}
+          <div class="muted num" style="font-size:11px;text-align:center;margin-top:8px;line-height:1.4;">
+            Today's <strong class="privacy-val">${esc(formatINR(dailyBudget))}</strong>/day budget locks at midnight · tomorrow auto-rebalances · Party Pot tracked separately${metrics.unloggedSubsTotal > 0 ? `<br>Includes <span class="privacy-val">${esc(formatINR(metrics.unloggedSubsTotal))}</span> unlogged subscriptions reserved` : ''}
           </div>
         </div>
       </div>
@@ -1604,7 +1636,7 @@ function openWishlistSheet() {
 function openUpiSheet(initialText = '', initialMode = 'parse') {
   let items = [];
   if (initialText.trim()) {
-    items = deduplicateParsed(parseBankSMSText(initialText), state.transactions).map((it) => ({
+    items = deduplicateParsed(parseBankSMSText(initialText, new Date(), state.savedPayees), state.transactions).map((it) => ({
       ...it,
       selected: !it.isDuplicate,
     }));
@@ -1627,12 +1659,13 @@ function closeSheet() {
   sheetBackdrop.setAttribute('aria-hidden', 'true');
 }
 
-function openPaySheet(preferredApp = null) {
+function openPaySheet(preferredApp = null, initialMode = 'scan', autoStartCam = false) {
   const section = getActiveKeypadSection();
   const payees = state.savedPayees || [];
   const defaultPayee = payees[0] || null;
   ui.sheet = {
     type: 'pay',
+    mode: initialMode, // 'scan' | 'directory'
     preferredApp: preferredApp || null,
     selectedPayeeId: defaultPayee ? defaultPayee.id : null,
     amount: ui.kpTrayTotal > 0 ? ui.kpTrayTotal : '',
@@ -1643,6 +1676,12 @@ function openPaySheet(preferredApp = null) {
       ? [normalizeTag(ui.kpCustomTag)].filter(Boolean)
       : (defaultPayee ? [...(defaultPayee.tags || [])] : [...(section.tags || [])]),
     bucketId: defaultPayee ? defaultPayee.bucketId : section.bucketId,
+    // QR Scan & Smart Match state
+    scannedQR: null, // { raw, parsed, matchedPayee, isNew, guess }
+    saveScannedCheck: true,
+    pasteOpen: false,
+    batchMode: false,
+    // Inline add/edit form state
     formOpen: false,
     editPayeeId: null,
     draftQr: '',
@@ -1651,19 +1690,217 @@ function openPaySheet(preferredApp = null) {
     draftPn: '',
     draftBucket: section.bucketId || 'campus',
     draftTags: '',
+    draftAliases: '',
     draftRawParams: {},
     cameraActive: false,
+    cameraLocked: false,
     cameraMsg: '',
   };
   openSheetOverlay();
+  if (autoStartCam) {
+    startLiveQrScan();
+  }
+}
+
+async function startLiveQrScan() {
+  if (!ui.sheet || ui.sheet.type !== 'pay') return;
+  stopScanCamera();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    ui.sheet.cameraActive = false;
+    ui.sheet.cameraMsg = 'Live camera unavailable — use Photo / Gallery or Paste QR below.';
+    renderSheet();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+    });
+    if (!ui.sheet || ui.sheet.type !== 'pay') {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    scanStream = stream;
+    ui.sheet.cameraActive = true;
+    ui.sheet.cameraLocked = false;
+    ui.sheet.cameraMsg = 'Point at any campus UPI QR code…';
+    renderSheet();
+    const video = document.getElementById('qr-scan-video');
+    if (video) {
+      video.srcObject = stream;
+      try {
+        await video.play();
+      } catch {}
+      scanLoopTimer = setInterval(async () => {
+        if (scanDecoding || !video || !scanStream || !ui.sheet || ui.sheet.type !== 'pay') return;
+        scanDecoding = true;
+        try {
+          const decoded = await decodeQRFromVideo(video, scanScratchCanvas);
+          if (decoded) {
+            const ok = handleDecodedUpiQR(decoded, true);
+            if (ok) {
+              stopScanCamera();
+            }
+          }
+        } catch {}
+        scanDecoding = false;
+      }, 180);
+    }
+  } catch {
+    stopScanCamera();
+    if (!ui.sheet || ui.sheet.type !== 'pay') return;
+    ui.sheet.cameraActive = false;
+    ui.sheet.cameraMsg = 'Camera permission denied — tap Photo / Gallery or Paste QR below.';
+    renderSheet();
+  }
+}
+
+function handleDecodedUpiQR(rawText, fromLiveCam = false) {
+  if (!ui.sheet || ui.sheet.type !== 'pay') return false;
+  const parsed = parseUpiQRString(rawText);
+  if (!parsed) {
+    ui.sheet.cameraMsg = 'No valid UPI QR found. Paste a upi://pay?... link or UPI ID.';
+    if (!fromLiveCam) {
+      showToast('Invalid UPI QR / ID');
+      renderSheet();
+    }
+    return false;
+  }
+
+  stopScanCamera();
+  ui.sheet.cameraActive = false;
+  ui.sheet.cameraLocked = true;
+  ui.sheet.pasteOpen = false;
+  ui.sheet.draftQr = rawText;
+
+  const matched = findSavedPayeeByQR(state.savedPayees, parsed);
+  const guess = guessBucketFromQR(parsed);
+
+  if (ui.sheet.mode === 'directory') {
+    // Directory / Batch Scan mode: pre-fill inline form with editable alias & MCC bucket
+    ui.sheet.formOpen = true;
+    ui.sheet.editPayeeId = matched ? matched.id : null;
+    ui.sheet.draftPa = parsed.pa;
+    ui.sheet.draftPn = parsed.pn || matched?.pn || '';
+    ui.sheet.draftName = matched ? matched.name : (parsed.pn || guess.note || '');
+    ui.sheet.draftBucket = matched ? matched.bucketId : guess.bucketId;
+    ui.sheet.draftTags = matched ? (matched.tags || []).join(', ') : (guess.tags || []).join(', ');
+    ui.sheet.draftAliases = matched ? (matched.smsAliases || []).join(', ') : '';
+    ui.sheet.draftRawParams = parsed.rawParams || {};
+    ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: !matched, guess };
+    ui.sheet.cameraMsg = matched ? `Matched existing: ${matched.name}` : `Captured: ${parsed.pn || parsed.pa}`;
+    renderSheet();
+    showToast(matched ? `Matched ${matched.name}` : 'Campus QR captured — review & save');
+    return true;
+  }
+
+  // Scan & Pay mode
+  ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: !matched, guess };
+  if (matched) {
+    ui.sheet.selectedPayeeId = matched.id;
+    ui.sheet.bucketId = matched.bucketId;
+    ui.sheet.tags = [...(matched.tags || [])];
+    ui.sheet.note = matched.name;
+    ui.sheet.draftRawParams = parsed.rawParams && Object.keys(parsed.rawParams).length
+      ? parsed.rawParams
+      : (matched.rawParams || {});
+    ui.sheet.cameraMsg = '';
+  } else {
+    ui.sheet.selectedPayeeId = null;
+    ui.sheet.saveScannedCheck = true;
+    ui.sheet.draftPa = parsed.pa;
+    ui.sheet.draftPn = parsed.pn || '';
+    ui.sheet.draftName = parsed.pn || guess.note || parsed.pa.split('@')[0];
+    ui.sheet.draftBucket = guess.bucketId;
+    ui.sheet.draftTags = (guess.tags || []).join(', ');
+    ui.sheet.draftRawParams = parsed.rawParams || {};
+    ui.sheet.bucketId = guess.bucketId;
+    ui.sheet.tags = [...(guess.tags || [])];
+    ui.sheet.note = parsed.tn || ui.sheet.draftName;
+    ui.sheet.cameraMsg = '';
+  }
+
+  if (parsed.am && (!ui.sheet.amount || Number(ui.sheet.amount) <= 0)) {
+    ui.sheet.amount = parsed.am;
+  }
+  renderSheet();
+  showToast(matched ? `Recognized ${matched.name}` : `New QR: ${ui.sheet.draftName}`);
+  return true;
 }
 
 function renderPaySheet() {
   const s = ui.sheet;
   const payees = state.savedPayees || [];
   const selected = payees.find((p) => p.id === s.selectedPayeeId) || null;
+  const scanned = s.scannedQR;
   const amtNum = Math.max(0, Math.round(Number(s.amount) || 0));
   const amtSuffix = amtNum > 0 ? ` ${formatINR(amtNum)}` : '';
+
+  const scannerStageHtml = (s.cameraActive || s.mode === 'scan')
+    ? `
+      <div>
+        ${s.cameraActive ? `
+          <div class="qr-scanner-stage">
+            <video id="qr-scan-video" class="qr-video" playsinline muted autoplay></video>
+            <div class="qr-reticle${s.cameraLocked ? ' is-locked' : ' is-scanning'}"></div>
+          </div>
+        ` : ''}
+        <div class="qr-scan-actions">
+          <button type="button" class="btn ${s.cameraActive ? 'btn-secondary' : 'btn-primary'} btn-sm" data-action="pay-scan-qr">
+            ${icon('scan', 14)} ${s.cameraActive ? 'Stop Camera' : 'Live Scan'}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pay-photo-qr">
+            ${icon('upload', 14)} Photo / Gallery
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pay-toggle-paste">
+            ${icon('copy', 14)} Paste QR
+          </button>
+        </div>
+        ${s.cameraMsg ? `<div class="muted" style="font-size:11.5px;text-align:center;margin-top:6px;">${esc(s.cameraMsg)}</div>` : ''}
+        <input id="qr-photo-input" type="file" accept="image/*" capture="environment" class="sr-only" aria-hidden="true">
+      </div>
+    `
+    : `<input id="qr-photo-input" type="file" accept="image/*" capture="environment" class="sr-only" aria-hidden="true">`;
+
+  const pasteBoxHtml = s.pasteOpen
+    ? `
+      <div class="tag-input-row mt-8">
+        <input id="quick-qr-paste-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="Paste upi://pay?... or merchant@okaxis" value="" autocomplete="off">
+        <button type="button" class="btn btn-primary btn-sm" data-action="pay-parse-paste">Use</button>
+      </div>
+    `
+    : '';
+
+  const matchBannerHtml = (s.mode === 'scan' && scanned)
+    ? (scanned.matchedPayee
+      ? `
+        <div class="qr-match-banner">
+          <span class="row" style="gap:6px;min-width:0;align-items:center;">
+            <span class="sage" style="display:inline-flex;flex-shrink:0;">${icon('check', 15)}</span>
+            <span style="min-width:0;">Recognized: <strong>${esc(scanned.matchedPayee.name)}</strong> · ${esc(BUCKET_MAP[scanned.matchedPayee.bucketId]?.shortName || scanned.matchedPayee.bucketId)}</span>
+          </span>
+          <button type="button" class="muted" style="font-size:11px;font-weight:600;flex-shrink:0;" data-action="pay-clear-scan">Clear</button>
+        </div>
+      `
+      : `
+        <div class="stack-sm">
+          <div class="qr-match-banner is-new">
+            <span>New QR detected · <strong>${esc(scanned.parsed.pn || scanned.parsed.pa)}</strong></span>
+            <button type="button" class="muted" style="font-size:11px;font-weight:600;" data-action="pay-clear-scan">Clear</button>
+          </div>
+          <label class="qr-save-toggle">
+            <input type="checkbox" id="qr-save-check" data-action="pay-toggle-save-qr"${s.saveScannedCheck ? ' checked' : ''}>
+            <span>Save to Campus QRs for auto-detection</span>
+          </label>
+          <div class="grid-2">
+            <input id="scan-new-name" type="text" class="input" style="min-height:36px;font-size:12.5px;" placeholder="Shop name" value="${esc(s.draftName)}" autocomplete="off">
+            <select id="scan-new-bucket" class="select" style="min-height:36px;font-size:12.5px;">
+              ${BUCKETS.map((b) => `<option value="${esc(b.id)}"${s.draftBucket === b.id ? ' selected' : ''}>${esc(b.shortName)}</option>`).join('')}
+            </select>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pay-save-qr-only">${icon('check', 13)} Save QR Only</button>
+        </div>
+      `)
+    : '';
 
   const listHtml = payees.length
     ? payees.map((p) => {
@@ -1682,20 +1919,18 @@ function renderPaySheet() {
           </div>
         `;
       }).join('')
-    : `<div class="muted" style="font-size:12px;">No saved regulars yet — add Night Mess, Nescafe, or paste a shop QR below.</div>`;
+    : `<div class="muted" style="font-size:12px;">No saved campus QRs yet — scan a shop QR or add manually.</div>`;
 
-  const hasBarcodeDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
   const formHtml = s.formOpen
     ? `
       <form class="inline-add-form" id="payee-form">
+        ${s.batchMode ? `<div class="qr-batch-banner"><span><strong>Batch Scan Mode</strong> — Save &amp; jump straight to the next shop QR.</span></div>` : ''}
         <div class="row-between">
-          <strong style="font-size:12.5px;">${s.editPayeeId ? 'Edit Regular' : 'Add IITD Regular'}</strong>
+          <strong style="font-size:12.5px;">${s.editPayeeId ? 'Edit Campus QR' : 'Add Campus Regular'}</strong>
           <button type="button" class="scan-btn" style="min-height:30px;padding:0 9px;font-size:11.5px;" data-action="pay-scan-qr">${icon('scan', 13)} ${s.cameraActive ? 'Stop Cam' : 'Scan QR'}</button>
         </div>
-        ${s.cameraActive ? `<div class="camera-preview-wrap"><video id="qr-scan-video" class="camera-video" playsinline muted autoplay></video></div>` : ''}
-        ${s.cameraMsg ? `<div class="muted" style="font-size:11.5px;line-height:1.35;">${esc(s.cameraMsg)}</div>` : ''}
         <div class="field">
-          <label class="field-label" for="payee-qr-input">Paste Merchant QR (upi://pay?…) or UPI ID</label>
+          <label class="field-label" for="payee-qr-input">Merchant QR (upi://pay?…) or UPI ID</label>
           <input id="payee-qr-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="upi://pay?pa=shop@okaxis&pn=Shop&mc=5812…" value="${esc(s.draftQr)}" autocomplete="off">
         </div>
         <div class="grid-2">
@@ -1708,31 +1943,34 @@ function renderPaySheet() {
           </select>
           <input id="payee-tags-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="#tags (comma sep)" value="${esc(s.draftTags)}" autocomplete="off">
         </div>
+        <input id="payee-aliases-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="SMS alias(es), comma sep (optional)" value="${esc(s.draftAliases || '')}" autocomplete="off">
         <div class="row" style="gap:6px;">
-          <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">${s.editPayeeId ? 'Update Regular' : 'Save Regular'}</button>
+          <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">${s.batchMode ? 'Save & Scan Next' : (s.editPayeeId ? 'Update Regular' : 'Save Regular')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="pay-close-form">Cancel</button>
         </div>
       </form>
     `
     : '';
 
-  sheetEl.innerHTML = `
-    <div class="sheet-grab"></div>
-    <div class="sheet-header">
-      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
-      <h2 id="sheet-title" class="sheet-title">Pay &amp; IITD Regulars</h2>
-      <button type="button" class="sheet-header-btn primary" data-action="pay-open-add">+ Add</button>
-    </div>
-    <div class="sheet-body">
-      <div class="field">
-        <div class="row-between">
-          <span class="field-label">Saved IITD Regulars</span>
-          ${!hasBarcodeDetector && !s.formOpen ? `<span class="muted" style="font-size:10.5px;">Tap edit to paste QR</span>` : ''}
-        </div>
-        <div class="payee-list">${listHtml}</div>
-        ${formHtml}
-      </div>
+  const copyPaTarget = (s.mode === 'scan' && scanned?.parsed?.pa) || selected?.pa || '';
 
+  const bodyHtml = s.mode === 'directory'
+    ? `
+      <div class="row" style="gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-action="pay-batch-scan">${icon('scan', 14)} Batch Scan Campus QRs</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pay-photo-qr">${icon('upload', 14)} Photo</button>
+      </div>
+      ${scannerStageHtml}
+      ${formHtml}
+      <div class="field">
+        <span class="field-label">Saved Campus QRs (${payees.length})</span>
+        <div class="payee-list">${listHtml}</div>
+      </div>
+    `
+    : `
+      ${scannerStageHtml}
+      ${pasteBoxHtml}
+      ${matchBannerHtml}
       <div class="field">
         <span class="field-label">Amount &amp; Note</span>
         <div class="amount-stepper">
@@ -1745,17 +1983,30 @@ function renderPaySheet() {
         </div>
         <input id="pay-note-input" type="text" class="input mt-8" style="min-height:40px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
       </div>
-
       <div class="field">
         <span class="field-label">Launch Payment App</span>
         <div class="pay-cta-grid">
           <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
           <button type="button" class="btn btn-secondary" style="${s.preferredApp === 'gpay' ? 'border-color:var(--ink);' : ''}" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
         </div>
-        ${selected && selected.pa ? `<button type="button" class="btn btn-secondary btn-sm btn-block mt-8" data-action="pay-copy-pa" data-pa="${esc(selected.pa)}">${icon('copy', 14)} Copy UPI ID (${esc(selected.pa)})</button>` : ''}
+        ${copyPaTarget ? `<button type="button" class="btn btn-secondary btn-sm btn-block mt-8" data-action="pay-copy-pa" data-pa="${esc(copyPaTarget)}">${icon('copy', 14)} Copy UPI ID (${esc(copyPaTarget)})</button>` : ''}
       </div>
-
       <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
+    `;
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+      <h2 id="sheet-title" class="sheet-title">Scan &amp; Pay</h2>
+      <button type="button" class="sheet-header-btn primary" data-action="pay-open-add">+ Add</button>
+    </div>
+    <div class="sheet-body">
+      <div class="segmented" role="tablist" aria-label="Pay sheet mode">
+        <button type="button" class="seg-btn${s.mode === 'scan' ? ' active' : ''}" data-action="pay-mode" data-mode="scan">Scan &amp; Pay</button>
+        <button type="button" class="seg-btn${s.mode === 'directory' ? ' active' : ''}" data-action="pay-mode" data-mode="directory">Campus QRs (${payees.length})</button>
+      </div>
+      ${bodyHtml}
     </div>
   `;
 }
@@ -1903,6 +2154,7 @@ function renderUpiSheet() {
                         <span class="bank-badge ${bankCls}">${esc(item.bank)}</span>
                         <span class="muted num" style="font-size:11px;">${esc(item.date)}</span>
                         ${item.upiRef ? `<span class="muted num" style="font-size:10.5px;">Ref ${esc(item.upiRef.slice(-6))}</span>` : ''}
+                        ${item.matchedPayeeId ? `<span class="status-pill is-sage" style="padding:1px 6px;font-size:10px;">Campus QR match</span>` : ''}
                         ${item.yuluTopUp ? `<span class="status-pill is-sage" style="padding:1px 6px;font-size:10px;">+Yulu Wallet</span>` : ''}
                         ${item.isDuplicate ? `<span class="dup-badge">${esc(item.dupReason || 'Duplicate')}</span>` : ''}
                       </div>
@@ -2470,8 +2722,106 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'open-pay-sheet':
-      openPaySheet(actionEl.dataset.app || null);
+      openPaySheet(actionEl.dataset.app || null, 'scan', false);
       break;
+
+    case 'open-scan-pay':
+      openPaySheet(null, 'scan', true);
+      break;
+
+    case 'pay-mode': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      stopScanCamera();
+      ui.sheet.cameraActive = false;
+      ui.sheet.batchMode = false;
+      ui.sheet.mode = actionEl.dataset.mode === 'directory' ? 'directory' : 'scan';
+      ui.sheet.cameraMsg = '';
+      renderSheet();
+      break;
+    }
+
+    case 'pay-batch-scan': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.mode = 'directory';
+      ui.sheet.batchMode = true;
+      ui.sheet.formOpen = false;
+      await startLiveQrScan();
+      break;
+    }
+
+    case 'pay-photo-qr': {
+      const inp = document.getElementById('qr-photo-input');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+      break;
+    }
+
+    case 'pay-toggle-paste': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.pasteOpen = !ui.sheet.pasteOpen;
+      renderSheet();
+      if (ui.sheet.pasteOpen) {
+        const el = document.getElementById('quick-qr-paste-input');
+        if (el) el.focus();
+      }
+      break;
+    }
+
+    case 'pay-parse-paste': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const val = (document.getElementById('quick-qr-paste-input')?.value || '').trim();
+      if (!val) {
+        showToast('Paste a upi://pay?... link or UPI ID');
+        return;
+      }
+      handleDecodedUpiQR(val, false);
+      break;
+    }
+
+    case 'pay-clear-scan': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.scannedQR = null;
+      ui.sheet.cameraLocked = false;
+      ui.sheet.cameraMsg = '';
+      renderSheet();
+      break;
+    }
+
+    case 'pay-toggle-save-qr': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.saveScannedCheck = Boolean(actionEl.checked);
+      break;
+    }
+
+    case 'pay-save-qr-only': {
+      if (!ui.sheet || ui.sheet.type !== 'pay' || !ui.sheet.scannedQR) return;
+      const parsed = ui.sheet.scannedQR.parsed;
+      const name = (document.getElementById('scan-new-name')?.value || ui.sheet.draftName || parsed.pn || parsed.pa.split('@')[0]).trim();
+      const bucketId = document.getElementById('scan-new-bucket')?.value || ui.sheet.draftBucket || 'campus';
+      const updated = upsertSavedPayee(state, {
+        id: makeId('payee'),
+        name,
+        pa: parsed.pa,
+        pn: parsed.pn || name,
+        bucketId,
+        tags: [...(ui.sheet.tags || [])],
+        rawParams: parsed.rawParams || {},
+        scannedAt: new Date().toISOString(),
+      });
+      commitState(updated);
+      const saved = (state.savedPayees || []).find((p) => p.pa === parsed.pa && p.name === name) || state.savedPayees[0];
+      if (saved) {
+        ui.sheet.selectedPayeeId = saved.id;
+        ui.sheet.scannedQR = { ...ui.sheet.scannedQR, matchedPayee: saved, isNew: false };
+      }
+      renderSheet();
+      render();
+      scheduleCloudPush();
+      showToast(`Saved ${name} to Campus QRs`);
+      break;
+    }
 
     case 'pending-confirm': {
       const prev = cloneState(state);
@@ -2530,12 +2880,14 @@ document.addEventListener('click', async (e) => {
       if (!payee) return;
       ui.sheet.formOpen = true;
       ui.sheet.editPayeeId = payee.id;
+      ui.sheet.batchMode = false;
       ui.sheet.draftQr = '';
       ui.sheet.draftName = payee.name;
       ui.sheet.draftPa = payee.pa || '';
       ui.sheet.draftPn = payee.pn || payee.name;
       ui.sheet.draftBucket = payee.bucketId || 'campus';
       ui.sheet.draftTags = (payee.tags || []).join(', ');
+      ui.sheet.draftAliases = (payee.smsAliases || []).join(', ');
       ui.sheet.draftRawParams = { ...(payee.rawParams || {}) };
       ui.sheet.cameraMsg = '';
       renderSheet();
@@ -2575,51 +2927,7 @@ document.addEventListener('click', async (e) => {
         renderSheet();
         return;
       }
-      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
-        ui.sheet.cameraMsg = "Paste the shop's upi://pay?... link or UPI ID above (iPhone Camera → copy QR text).";
-        renderSheet();
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        scanStream = stream;
-        ui.sheet.cameraActive = true;
-        ui.sheet.cameraMsg = 'Point camera at shop UPI QR…';
-        renderSheet();
-        const video = document.getElementById('qr-scan-video');
-        if (video) {
-          video.srcObject = stream;
-          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-          scanLoopTimer = setInterval(async () => {
-            if (!video || !scanStream || !ui.sheet || ui.sheet.type !== 'pay') {
-              stopScanCamera();
-              return;
-            }
-            try {
-              const codes = await detector.detect(video);
-              if (codes && codes.length && codes[0].rawValue) {
-                const parsed = parseUpiQRString(codes[0].rawValue);
-                if (parsed) {
-                  stopScanCamera();
-                  ui.sheet.cameraActive = false;
-                  ui.sheet.draftQr = codes[0].rawValue;
-                  ui.sheet.draftPa = parsed.pa;
-                  ui.sheet.draftPn = parsed.pn || '';
-                  if (!ui.sheet.draftName && parsed.pn) ui.sheet.draftName = parsed.pn;
-                  ui.sheet.draftRawParams = parsed.rawParams || {};
-                  ui.sheet.cameraMsg = `QR captured: ${parsed.pa}`;
-                  renderSheet();
-                }
-              }
-            } catch {}
-          }, 450);
-        }
-      } catch {
-        stopScanCamera();
-        ui.sheet.cameraActive = false;
-        ui.sheet.cameraMsg = "Camera unavailable — paste the shop's upi://pay?... link or UPI ID above.";
-        renderSheet();
-      }
+      await startLiveQrScan();
       break;
     }
 
@@ -2649,17 +2957,41 @@ document.addEventListener('click', async (e) => {
       if (!ui.sheet || ui.sheet.type !== 'pay') return;
       const appKey = actionEl.dataset.app === 'gpay' ? 'gpay' : 'phonepe';
       const appLabel = appKey === 'gpay' ? 'GPay' : 'PhonePe';
-      const payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
+      const scanned = ui.sheet.scannedQR;
+      let payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
       const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
-      const pa = payee?.pa || '';
-      const pn = payee?.pn || payee?.name || '';
-      const note = String(ui.sheet.note || payee?.name || 'UPI Payment').trim();
+
+      // Auto-save newly scanned Campus QR if toggle is checked
+      if (scanned && !scanned.matchedPayee && ui.sheet.saveScannedCheck) {
+        const parsed = scanned.parsed;
+        const name = (document.getElementById('scan-new-name')?.value || ui.sheet.draftName || parsed.pn || parsed.pa.split('@')[0]).trim();
+        const bucketId = document.getElementById('scan-new-bucket')?.value || ui.sheet.draftBucket || 'campus';
+        const updated = upsertSavedPayee(state, {
+          id: makeId('payee'),
+          name,
+          pa: parsed.pa,
+          pn: parsed.pn || name,
+          bucketId,
+          tags: [...(ui.sheet.tags || [])],
+          rawParams: parsed.rawParams || {},
+          scannedAt: new Date().toISOString(),
+        });
+        commitState(updated);
+        payee = (state.savedPayees || []).find((p) => p.pa === parsed.pa && p.name === name) || state.savedPayees[0] || null;
+      }
+
+      const pa = scanned?.parsed?.pa || payee?.pa || '';
+      const pn = scanned?.parsed?.pn || payee?.pn || payee?.name || '';
+      const rawParams = (scanned?.parsed?.rawParams && Object.keys(scanned.parsed.rawParams).length)
+        ? scanned.parsed.rawParams
+        : (payee?.rawParams || {});
+      const note = String(ui.sheet.note || payee?.name || pn || 'UPI Payment').trim();
 
       // Save pendingPayment FIRST so the return banner survives iOS app switching!
       if (amount > 0) {
         commitState(setPendingPayment(state, {
           amount,
-          payeeName: payee?.name || note,
+          payeeName: payee?.name || pn || note,
           pa,
           bucketId: payee?.bucketId || ui.sheet.bucketId || 'campus',
           note,
@@ -2674,7 +3006,7 @@ document.addEventListener('click', async (e) => {
         pn,
         amount,
         note,
-        rawParams: payee?.rawParams || {},
+        rawParams,
       });
 
       closeSheet();
@@ -3179,7 +3511,7 @@ document.addEventListener('click', async (e) => {
     case 'upi-sample': {
       if (!ui.sheet || ui.sheet.type !== 'upi') return;
       ui.sheet.rawText = SAMPLE_UPI_SMS;
-      const parsed = deduplicateParsed(parseBankSMSText(SAMPLE_UPI_SMS), state.transactions);
+      const parsed = deduplicateParsed(parseBankSMSText(SAMPLE_UPI_SMS, new Date(), state.savedPayees), state.transactions);
       ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
       renderSheet();
       showToast(`Parsed ${parsed.length} debits (skipped OTP & credit)`);
@@ -3190,7 +3522,7 @@ document.addEventListener('click', async (e) => {
       if (!ui.sheet || ui.sheet.type !== 'upi') return;
       const ta = document.getElementById('upi-raw-input');
       if (ta) ui.sheet.rawText = ta.value;
-      const parsed = deduplicateParsed(parseBankSMSText(ui.sheet.rawText), state.transactions);
+      const parsed = deduplicateParsed(parseBankSMSText(ui.sheet.rawText, new Date(), state.savedPayees), state.transactions);
       ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
       renderSheet();
       showToast(parsed.length ? `Found ${parsed.length} debits` : 'No debit SMS matched');
@@ -3208,8 +3540,12 @@ document.addEventListener('click', async (e) => {
       if (!toImport.length) return;
       const prev = cloneState(state);
       const count = importParsedUpiItems(toImport);
+      if (shouldAutoClearPendingForSms(state.pendingPayment, toImport)) {
+        commitState(cancelPendingPayment(state));
+      }
       closeSheet();
       render();
+      scheduleCloudPush();
       showToast(`Imported ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
         commitState(prev);
         render();
@@ -3225,12 +3561,16 @@ document.addEventListener('click', async (e) => {
 
     case 'shortcut-test-sample': {
       const sampleSms = 'ICICI Bank Acct XX567 debited for Rs 140.00 on 24-Dec-26; SDA MOMOS CORNER credited. UPI:635855443322.';
-      const dl = parseDeepLinkParams(`?sms=${encodeURIComponent(sampleSms)}&auto=${ui.shortcutAutoLog ? '1' : '0'}`);
+      const dl = parseDeepLinkParams(`?sms=${encodeURIComponent(sampleSms)}&auto=${ui.shortcutAutoLog ? '1' : '0'}`, new Date(), state.savedPayees);
       if (dl && dl.kind === 'sms') {
         const deduped = deduplicateParsed(dl.items, state.transactions);
-        if (dl.auto && deduped.some((i) => !i.isDuplicate)) {
+        const fresh = deduped.filter((i) => !i.isDuplicate);
+        if (dl.auto && fresh.length) {
           const prev = cloneState(state);
-          const count = importParsedUpiItems(deduped.filter((i) => !i.isDuplicate));
+          const count = importParsedUpiItems(fresh);
+          if (shouldAutoClearPendingForSms(state.pendingPayment, fresh)) {
+            commitState(cancelPendingPayment(state));
+          }
           closeSheet();
           render();
           scheduleCloudPush();
@@ -3389,7 +3729,7 @@ document.addEventListener('change', (e) => {
 });
 
 // Inline forms (Ask Parents & Subscriptions)
-document.addEventListener('submit', (e) => {
+document.addEventListener('submit', async (e) => {
   if (e.target.id === 'parent-add-form') {
     e.preventDefault();
     const name = document.getElementById('pa-name')?.value?.trim() || '';
@@ -3418,8 +3758,10 @@ document.addEventListener('submit', (e) => {
     const rawPa = (document.getElementById('payee-pa-input')?.value || ui.sheet.draftPa || '').trim();
     const bucketId = document.getElementById('payee-bucket-input')?.value || ui.sheet.draftBucket || 'campus';
     const rawTags = document.getElementById('payee-tags-input')?.value || ui.sheet.draftTags || '';
+    const rawAliases = document.getElementById('payee-aliases-input')?.value || ui.sheet.draftAliases || '';
     if (!name) return;
     const tags = rawTags.split(/[\s,]+/).map((t) => normalizeTag(t)).filter(Boolean);
+    const smsAliases = rawAliases.split(',').map((a) => a.trim()).filter(Boolean);
     const updated = upsertSavedPayee(state, {
       id: ui.sheet.editPayeeId || makeId('payee'),
       name,
@@ -3427,6 +3769,8 @@ document.addEventListener('submit', (e) => {
       pn: ui.sheet.draftPn || name,
       bucketId,
       tags,
+      smsAliases,
+      scannedAt: ui.sheet.scannedQR ? new Date().toISOString() : null,
       rawParams: ui.sheet.draftRawParams || {},
     });
     commitState(updated);
@@ -3437,12 +3781,24 @@ document.addEventListener('submit', (e) => {
       ui.sheet.tags = [...(saved.tags || [])];
       ui.sheet.note = saved.name;
     }
+    const wasBatch = Boolean(ui.sheet.batchMode);
     ui.sheet.formOpen = false;
     ui.sheet.cameraActive = false;
     ui.sheet.editPayeeId = null;
+    ui.sheet.scannedQR = null;
+    ui.sheet.draftQr = '';
+    ui.sheet.draftName = '';
+    ui.sheet.draftPa = '';
+    ui.sheet.draftPn = '';
+    ui.sheet.draftAliases = '';
+    ui.sheet.draftRawParams = {};
     renderSheet();
     render();
+    scheduleCloudPush();
     showToast(`Saved ${name}`);
+    if (wasBatch) {
+      await startLiveQrScan();
+    }
   }
 });
 
@@ -3528,6 +3884,12 @@ document.addEventListener('input', (e) => {
       ui.sheet.draftBucket = e.target.value;
     } else if (id === 'payee-tags-input') {
       ui.sheet.draftTags = e.target.value;
+    } else if (id === 'payee-aliases-input') {
+      ui.sheet.draftAliases = e.target.value;
+    } else if (id === 'scan-new-name') {
+      ui.sheet.draftName = e.target.value;
+    } else if (id === 'scan-new-bucket') {
+      ui.sheet.draftBucket = e.target.value;
     }
     return;
   }
@@ -3604,13 +3966,34 @@ upiCsvInput.addEventListener('change', async (e) => {
   if (!file) return;
   try {
     const text = await file.text();
-    const parsed = deduplicateParsed(parseStatementCSV(text), state.transactions);
+    const parsed = deduplicateParsed(parseStatementCSV(text, new Date(), state.savedPayees), state.transactions);
     if (!ui.sheet || ui.sheet.type !== 'upi') openUpiSheet('', 'parse');
     ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
     renderSheet();
     showToast(parsed.length ? `Parsed ${parsed.length} CSV debits` : 'No debit rows found in CSV');
   } catch {
     showToast('CSV read failed');
+  }
+});
+
+// Photo / Gallery QR Decode Fallback (delegated change listener for dynamically rendered #qr-photo-input)
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'qr-photo-input') return;
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const raw = await decodeQRFromImageFile(file);
+    if (!raw) {
+      if (ui.sheet?.type === 'pay') {
+        ui.sheet.cameraMsg = 'No QR code found in that photo — try a clearer crop or Paste QR.';
+        renderSheet();
+      }
+      showToast('No QR code detected in photo');
+      return;
+    }
+    handleDecodedUpiQR(raw, false);
+  } catch {
+    showToast('Could not read QR image');
   }
 });
 
@@ -3642,16 +4025,20 @@ render();
     }
 
     // 2) SMS / Quick-Add Deep-Links (?sms=... or ?add=...)
-    const dl = parseDeepLinkParams(window.location.search);
+    const dl = parseDeepLinkParams(window.location.search, new Date(), state.savedPayees);
     if (dl) {
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
       if (dl.kind === 'sms') {
         const deduped = deduplicateParsed(dl.items, state.transactions);
-        if (dl.auto && deduped.some((i) => !i.isDuplicate)) {
+        const fresh = deduped.filter((i) => !i.isDuplicate);
+        if (dl.auto && fresh.length) {
           const prev = cloneState(state);
-          const count = importParsedUpiItems(deduped.filter((i) => !i.isDuplicate));
+          const count = importParsedUpiItems(fresh);
+          if (shouldAutoClearPendingForSms(state.pendingPayment, fresh)) {
+            commitState(cancelPendingPayment(state));
+          }
           render();
           scheduleCloudPush();
           showToast(`Auto-logged ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {

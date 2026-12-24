@@ -44,6 +44,7 @@ import {
   performMonthEndRollover,
   prevMonthKey,
   setPendingPayment,
+  shouldAutoClearPendingForSms,
   sortTransaction,
   todayISO,
   toggleInvestingStep,
@@ -80,9 +81,15 @@ import {
 
 import {
   buildUpiPaymentURL,
+  findSavedPayeeByQR,
   formatPayeeBadge,
+  guessBucketFromQR,
   parseUpiQRString,
 } from '../src/upi_pay.js';
+
+import {
+  decodeQRImageData,
+} from '../src/qr_decode.js';
 
 import {
   SAMPLE_UPI_SMS,
@@ -525,11 +532,30 @@ test('routine-level safeToSpendToday is strictly unaffected by Party Pot and exp
   assert.equal(m1.routineSummary.partyRoutine.nightsLeft, 0);
   assert.equal(m1.discretionaryRemaining, 6800);
 
-  // Spend ₹800 on Campus -> reduces dailyRoutineRemaining & safeToSpendToday immediately
-  state = addTransaction(state, { id: 'cmp-800', date: '2026-12-24', amount: 800, bucketId: 'campus', note: 'Mess tab' });
+  // v8 locked daily budget: spending ₹200 today drops safeToSpendToday 1-for-1 while dailyBudgetToday stays locked at 725
+  state = addTransaction(state, { id: 'cmp-200', date: '2026-12-24', amount: 200, bucketId: 'campus', note: 'Lunch' });
   const m2 = computeMonthMetrics(state, '2026-12', ref);
-  assert.equal(m2.dailyRoutineRemaining, 5000);
-  assert.equal(m2.safeToSpendToday, Math.round(5000 / 8));
+  assert.equal(m2.dailyBudgetToday, 725);
+  assert.equal(m2.todayRoutineSpent, 200);
+  assert.equal(m2.safeToSpendToday, 525);
+  assert.equal(m2.overTodayBy, 0);
+
+  // Spending another ₹600 today (₹800 total) clamps safeToSpendToday to 0 with overTodayBy = 75
+  state = addTransaction(state, { id: 'cmp-600', date: '2026-12-24', amount: 600, bucketId: 'campus', note: 'Mess tab' });
+  const m3 = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m3.dailyRoutineRemaining, 5000);
+  assert.equal(m3.dailyBudgetToday, 725);
+  assert.equal(m3.todayRoutineSpent, 800);
+  assert.equal(m3.safeToSpendToday, 0);
+  assert.equal(m3.overTodayBy, 75);
+
+  // Advancing to 2026-12-25 (7 days remaining) rebalances dailyBudgetToday to Math.round(5000 / 7)
+  const nextDay = new Date(2026, 11, 25);
+  const m4 = computeMonthMetrics(state, '2026-12', nextDay);
+  assert.equal(m4.dailyBudgetToday, Math.round(5000 / 7));
+  assert.equal(m4.todayRoutineSpent, 0);
+  assert.equal(m4.safeToSpendToday, Math.round(5000 / 7));
+  assert.equal(m4.overTodayBy, 0);
 });
 
 test('unsorted dump, sortTransaction, unsortedTxs/todayTxs, and toggleInvestingStep', () => {
@@ -1018,4 +1044,119 @@ test('v7 Copilot safeToSpendRounded + unloggedSubsTotal + pacingSeries, Monarch 
     validateAndNormalizeState({ updatedAt: '2026-12-24T12:00:00.000Z', privacyMode: true })
   );
   assert.equal(merged.privacyMode, false);
+});
+
+test('v8 offline jsQR round-trip decode, Campus QR matching, MCC guessing, SMS auto-detect & pending auto-clear', () => {
+  // 1) Real QR round-trip: generateQRMatrix -> RGBA Uint8ClampedArray -> decodeQRImageData (jsQR)
+  const payload = 'upi://pay?pa=nescafe.iitd@okaxis&pn=Nescafe%20IITD&mc=5812&sign=MEUCIQD123';
+  const matrix = generateQRMatrix(payload);
+  const n = matrix.length;
+  const scale = 4;
+  const quiet = 4;
+  const side = (n + quiet * 2) * scale;
+  const rgba = new Uint8ClampedArray(side * side * 4);
+  rgba.fill(255); // pure white background + alpha=255
+  for (let r = 0; r < n; r += 1) {
+    for (let c = 0; c < n; c += 1) {
+      if (matrix[r][c] === 1) {
+        for (let dy = 0; dy < scale; dy += 1) {
+          for (let dx = 0; dx < scale; dx += 1) {
+            const x = (c + quiet) * scale + dx;
+            const y = (r + quiet) * scale + dy;
+            const idx = (y * side + x) * 4;
+            rgba[idx] = 20;
+            rgba[idx + 1] = 20;
+            rgba[idx + 2] = 19;
+            rgba[idx + 3] = 255;
+          }
+        }
+      }
+    }
+  }
+  const decoded = decodeQRImageData(rgba, side, side);
+  assert.equal(decoded, payload);
+
+  // 2) Dynamic QR parsing with am & tn + saved payee matching
+  const dynQR = parseUpiQRString(
+    'upi://pay?pa=chai.point@okhdfc&pn=Chai%20Point&am=85.50&tn=Cutting%20Chai&mc=5812&mid=M_CHAI&orgid=159761'
+  );
+  assert.equal(dynQR.am, 85.5);
+  assert.equal(dynQR.tn, 'Cutting Chai');
+
+  const saved = [
+    {
+      id: 'p-chai',
+      name: 'Hostel Chaiwala',
+      pa: 'CHAI.POINT@okhdfc',
+      pn: 'Chai Point',
+      bucketId: 'campus',
+      tags: ['#chai', '#campus'],
+      rawParams: { mid: 'M_CHAI', orgid: '159761' },
+      smsAliases: ['ramesh tea'],
+    },
+    {
+      id: 'p-bar',
+      name: 'HKV Social',
+      pa: 'social@icici',
+      pn: 'Social HKV',
+      bucketId: 'parties',
+      tags: ['#party', '#delhi'],
+      rawParams: { mid: 'M_SOC', orgid: '991100' },
+      smsAliases: [],
+    },
+  ];
+  assert.equal(findSavedPayeeByQR(saved, dynQR)?.id, 'p-chai');
+  assert.equal(
+    findSavedPayeeByQR(saved, { pa: 'alt@ybl', pn: 'Other', rawParams: { mid: 'M_SOC' } })?.id,
+    'p-bar'
+  );
+  assert.equal(
+    findSavedPayeeByQR(saved, { pa: 'alt2@ybl', pn: 'chai point', rawParams: { orgid: '159761' } })?.id,
+    'p-chai'
+  );
+  assert.equal(
+    findSavedPayeeByQR(saved, { pa: 'unknown@ybl', pn: 'Unknown', rawParams: {} }),
+    null
+  );
+
+  // 3) MCC smart bucket guessing
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'Campus Cafe', rawParams: { mc: '5812' } }).bucketId, 'campus');
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'SDA Momos', rawParams: { mc: '5812' } }).bucketId, 'sda');
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'Night Bar', rawParams: { mc: '5813' } }).bucketId, 'parties');
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'Apollo Med', rawParams: { mc: '5912' } }).bucketId, 'essentials');
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'Book Depot', rawParams: { mc: '5942' } }).bucketId, 'books');
+  assert.equal(guessBucketFromQR({ pa: 'x@ybl', pn: 'Amul Eggs', rawParams: { mc: '5411' } }).bucketId, 'protein');
+
+  // 4) Campus QR auto-detection in Bank SMS / deep-link
+  const ref = new Date(2026, 11, 24);
+  const aliasSms = 'Your A/C X1234 debited by Rs.40.00 on 24/12/26 towards UPI/RAMESH TEA/635800001111 -SBI';
+  const smsHits = parseBankSMSText(aliasSms, ref, saved);
+  assert.equal(smsHits.length, 1);
+  assert.equal(smsHits[0].bucketId, 'campus');
+  assert.equal(smsHits[0].note, 'Hostel Chaiwala');
+  assert.equal(smsHits[0].matchedPayeeId, 'p-chai');
+  assert.ok(smsHits[0].tags.includes('#chai'));
+  assert.ok(smsHits[0].tags.includes('#upi'));
+
+  // 5) shouldAutoClearPendingForSms: matches within 15 min, rejects stale or wrong amount
+  const now = 1766560000000;
+  const pending = { amount: 170, createdAt: now - 5 * 60 * 1000 };
+  assert.equal(shouldAutoClearPendingForSms(pending, [{ amount: 170 }], now), true);
+  assert.equal(shouldAutoClearPendingForSms(pending, [{ amount: 120 }], now), false);
+  const stale = { amount: 170, createdAt: now - 16 * 60 * 1000 };
+  assert.equal(shouldAutoClearPendingForSms(stale, [{ amount: 170 }], now), false);
+
+  // 6) upsertSavedPayee persists smsAliases & scannedAt
+  let s = createEmptyState(20000, ref);
+  s = upsertSavedPayee(s, {
+    id: 'p-nm',
+    name: 'Night Mess',
+    pa: 'nm@okaxis',
+    pn: 'Night Mess IITD',
+    bucketId: 'campus',
+    smsAliases: ['NIGHT MESS', 'night mess', 'nm canteen'],
+    scannedAt: '2026-12-24T10:00:00.000Z',
+  });
+  assert.deepEqual(s.savedPayees[0].smsAliases, ['NIGHT MESS', 'nm canteen']);
+  assert.equal(s.savedPayees[0].scannedAt, '2026-12-24T10:00:00.000Z');
 });

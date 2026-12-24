@@ -128,7 +128,68 @@ function cleanMerchant(raw) {
   return s.slice(0, 48);
 }
 
-export function classifyIITDMerchant(merchant, amount = 0) {
+const GENERIC_VPA_HANDLES = new Set([
+  'paytm',
+  'paytmqr',
+  'merchant',
+  'bharatpe',
+  'phonepe',
+  'googlepay',
+  'gpay',
+  'upi',
+  'admin',
+  'payment',
+  'payments',
+  'store',
+  'shop',
+]);
+
+function matchSavedPayeeForMerchant(merchant, rawContext, savedPayees) {
+  if (!Array.isArray(savedPayees) || savedPayees.length === 0) return null;
+  const hay = `${merchant || ''} ${rawContext || ''}`.toLowerCase();
+  const normHay = hay.replace(/[^a-z0-9@._-]+/g, ' ').trim();
+  if (!normHay) return null;
+
+  for (const payee of savedPayees) {
+    if (!payee || !payee.bucketId) continue;
+    const pa = typeof payee.pa === 'string' ? payee.pa.trim().toLowerCase() : '';
+    const pn = typeof payee.pn === 'string' ? payee.pn.trim().toLowerCase() : '';
+    const name = typeof payee.name === 'string' ? payee.name.trim().toLowerCase() : '';
+    const aliases = Array.isArray(payee.smsAliases) ? payee.smsAliases : [];
+
+    // 1) Exact VPA
+    if (pa && hay.includes(pa)) return payee;
+    // 2) VPA handle (len >= 5, non-generic)
+    if (pa.includes('@')) {
+      const handle = pa.split('@')[0];
+      if (handle.length >= 5 && !GENERIC_VPA_HANDLES.has(handle) && hay.includes(handle)) {
+        return payee;
+      }
+    }
+    // 3) Payee pn (len >= 4)
+    if (pn.length >= 4 && hay.includes(pn)) return payee;
+    // 4) Payee display name (len >= 4)
+    if (name.length >= 4 && hay.includes(name)) return payee;
+    // 5) Custom smsAliases (len >= 3)
+    for (const alias of aliases) {
+      const a = String(alias || '').trim().toLowerCase();
+      if (a.length >= 3 && hay.includes(a)) return payee;
+    }
+  }
+  return null;
+}
+
+export function classifyIITDMerchant(merchant, amount = 0, savedPayees = [], rawContext = '') {
+  const matched = matchSavedPayeeForMerchant(merchant, rawContext, savedPayees);
+  if (matched) {
+    return {
+      bucketId: matched.bucketId,
+      tags: Array.from(new Set([...(Array.isArray(matched.tags) ? matched.tags : []), '#upi'])),
+      note: matched.name || merchant || 'UPI Spend',
+      matchedPayeeId: matched.id,
+    };
+  }
+
   const m = String(merchant || '').toLowerCase();
   const amt = Number(amount) || 0;
 
@@ -336,7 +397,7 @@ function splitSMSBlocks(rawText) {
   return result;
 }
 
-export function parseBankSMSText(rawText, refDate = new Date()) {
+export function parseBankSMSText(rawText, refDate = new Date(), savedPayees = []) {
   const fallbackISO = todayISO(refDate);
   const blocks = splitSMSBlocks(rawText);
   const results = [];
@@ -359,7 +420,7 @@ export function parseBankSMSText(rawText, refDate = new Date()) {
     const date = explicitDate || parseFlexibleDate(body, fallbackISO);
     const merchant = extractMerchant(body);
     const upiRef = extractUpiRef(body);
-    const classification = classifyIITDMerchant(merchant, amount);
+    const classification = classifyIITDMerchant(merchant, amount, savedPayees, body);
 
     results.push({
       id: makeParsedId(idx),
@@ -412,7 +473,7 @@ function parseNumericCell(val) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
-export function parseStatementCSV(csvText, refDate = new Date()) {
+export function parseStatementCSV(csvText, refDate = new Date(), savedPayees = []) {
   const fallbackISO = todayISO(refDate);
   const rawLines = String(csvText || '')
     .replace(/^\uFEFF/, '')
@@ -478,7 +539,7 @@ export function parseStatementCSV(csvText, refDate = new Date()) {
     const merchant = cleanMerchant(rawDesc || 'UPI Statement Entry');
     const upiRef = extractUpiRef(rawDesc) || (rawRef && /^[0-9]{9,18}$/.test(rawRef.replace(/\D/g, '')) && rawRef.replace(/\D/g, '').length >= 9 ? rawRef.replace(/\D/g, '') : null);
     const bank = detectBank(`${csvText.slice(0, 120)} ${rawDesc}`);
-    const classification = classifyIITDMerchant(merchant, amount);
+    const classification = classifyIITDMerchant(merchant, amount, savedPayees, rawDesc);
 
     results.push({
       id: makeParsedId(i),
@@ -541,7 +602,7 @@ export function deduplicateParsed(parsedList, existingTxs = []) {
   });
 }
 
-export function parseDeepLinkParams(searchString, refDate = new Date()) {
+export function parseDeepLinkParams(searchString, refDate = new Date(), savedPayees = []) {
   if (!searchString || typeof searchString !== 'string') return null;
   const query = searchString.startsWith('?') ? searchString.slice(1) : searchString;
   if (!query.trim()) return null;
@@ -551,7 +612,7 @@ export function parseDeepLinkParams(searchString, refDate = new Date()) {
 
   const sms = params.get('sms');
   if (sms && sms.trim()) {
-    const items = parseBankSMSText(sms, refDate);
+    const items = parseBankSMSText(sms, refDate, savedPayees);
     return {
       kind: 'sms',
       sms: sms.trim(),
