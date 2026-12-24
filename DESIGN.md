@@ -151,3 +151,7 @@ Beyond the base contract, `styles.css` includes optional semantic helpers:
 - **Hero Daily Budget Sub-line:** `.zen-today-sub` (`12px` muted tabular sub-line beneath hero figure; `.is-over` switches to `--terracotta`).
 - **In-App QR Scanner Stage:** `.qr-scanner-stage` (`#0B0B0C`, `4/3`, `max-height: 260px`, `16px` radius), `.qr-video` (`object-fit: cover`), `.qr-reticle` (4-corner white hairline bracket overlay with `.is-scanning` gentle pulse respecting `prefers-reduced-motion` and `.is-locked` sage snap), `.qr-scan-actions` (pill buttons underneath viewfinder).
 - **QR Match & Batch Setup:** `.qr-match-banner` (sage-tinted recognition confirmation; `.is-new` neutral variant), `.qr-save-toggle` (compact inline checkbox row), `.qr-batch-banner` (batch-scan status strip).
+
+## 15. v9 Components (Tap-to-Type Exact Amount & Camera-First GPay Launch)
+- **Direct Tap-to-Type Amount:** `.zen-pad-amt-btn` (dashed hairline underline cue, `scale(0.96)` press), `.zen-pad-inline-wrap`, `.zen-pad-cur` (`22px` muted `₹`), and `.zen-pad-inline-input` (`34px` bold `tabular-nums`, single bottom hairline, zero layout jump on iOS Safari).
+- **Scan & Pay Preferences & Chips:** `.qr-app-pref-row` (compact `GPay | PhonePe` mini switcher + `Auto-open GPay` pill) and `.qr-saved-chips` (horizontal scrollable 1-tap saved Campus QR pills, scrollbar hidden).

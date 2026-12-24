@@ -491,10 +491,12 @@ function sortTransactions(txs) {
 export function createEmptyState(allowance = 20000, refDate = new Date()) {
   const activeMonth = monthKeyFromDate(todayISO(refDate));
   return {
-    version: 7,
+    version: 9,
     allowance: Math.round(Number(allowance) || 20000),
     theme: 'auto',
     privacyMode: false,
+    preferredPayApp: 'gpay',
+    autoLaunchPayOnScan: true,
     activeMonth,
     isSampleData: false,
     parentsCoverProtein: false,
@@ -570,10 +572,12 @@ export function createSampleState(refDate = new Date()) {
   const caps = getBucketCaps(20000, { parentsCoverProtein: true });
 
   return {
-    version: 7,
+    version: 9,
     allowance: 20000,
     theme: 'auto',
     privacyMode: false,
+    preferredPayApp: 'gpay',
+    autoLaunchPayOnScan: true,
     activeMonth,
     isSampleData: true,
     parentsCoverProtein: true,
@@ -1804,11 +1808,13 @@ export function mergeStates(localState, remoteState) {
   const primary = tsOf(remote.updatedAt) > tsOf(local.updatedAt) ? remote : local;
 
   return {
-    version: 7,
+    version: 9,
     allowance: primary.allowance,
     theme: primary.theme,
-    // Keep privacyMode strictly device-local so sync never flips another device's blur state
+    // Keep privacyMode & scan-pay preferences strictly device-local
     privacyMode: Boolean(local.privacyMode),
+    preferredPayApp: local.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay',
+    autoLaunchPayOnScan: typeof local.autoLaunchPayOnScan === 'boolean' ? local.autoLaunchPayOnScan : true,
     activeMonth: primary.activeMonth,
     isSampleData: Boolean(local.isSampleData && remote.isSampleData),
     parentsCoverProtein: Boolean(primary.parentsCoverProtein),
@@ -2029,11 +2035,17 @@ export function validateAndNormalizeState(parsed) {
     }
   }
 
+  const preferredPayApp = parsed.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay';
+  const autoLaunchPayOnScan =
+    typeof parsed.autoLaunchPayOnScan === 'boolean' ? parsed.autoLaunchPayOnScan : true;
+
   return {
-    version: 7,
+    version: 9,
     allowance,
     theme,
     privacyMode: Boolean(parsed.privacyMode),
+    preferredPayApp,
+    autoLaunchPayOnScan,
     activeMonth,
     isSampleData: Boolean(parsed.isSampleData),
     parentsCoverProtein: Boolean(parsed.parentsCoverProtein),

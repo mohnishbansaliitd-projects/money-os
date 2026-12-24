@@ -4,7 +4,7 @@
 import { classifyIITDMerchant } from './upi_parser.js';
 
 const VPA_REGEX = /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/;
-const MERCHANT_PARAM_KEYS = ['mc', 'mode', 'orgid', 'sign', 'mid', 'msid', 'mtid', 'url'];
+const MERCHANT_PARAM_KEYS = ['mc', 'mode', 'orgid', 'sign', 'mid', 'msid', 'mtid', 'tr', 'url'];
 const RESERVED_LINK_KEYS = new Set(['pa', 'pn', 'am', 'cu', 'tn']);
 
 const MCC_BUCKET_RULES = {

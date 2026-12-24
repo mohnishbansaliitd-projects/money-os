@@ -4577,6 +4577,148 @@ ol {
   }
 }
 
+/* ==========================================================================
+   v9 — Camera-First Scan → GPay + Direct Tap-to-Type Exact Amount
+   ========================================================================== */
+
+/* 1. Direct Tap-to-Type Amount (Today Action Pad) */
+.zen-pad-amt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 2px 8px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px dashed var(--border-strong);
+  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.zen-pad-amt-btn:hover {
+  border-bottom-color: var(--muted);
+  background: var(--surface-2);
+}
+
+.zen-pad-inline-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px;
+  min-height: 40px;
+  padding: 2px 4px 0;
+}
+
+.zen-pad-cur {
+  font-family: var(--num-font);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted);
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+
+.zen-pad-inline-input {
+  width: 3.8ch;
+  min-width: 2ch;
+  max-width: 8ch;
+  min-height: 36px;
+  padding: 0 4px 2px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px solid var(--ink);
+  border-radius: 0;
+  outline: none;
+  color: var(--ink);
+  font-family: var(--num-font);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.zen-pad-inline-input:focus {
+  outline: none;
+  border-bottom-color: var(--ink);
+}
+
+/* 2. Scan & Pay Preferences & Quick Saved Chips */
+.qr-app-pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qr-app-pref-row .segmented {
+  flex: 0 0 auto;
+  padding: 2px;
+}
+
+.qr-app-pref-row .seg-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+.qr-app-pref-row .qr-save-toggle {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+}
+
+.qr-saved-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.qr-saved-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.qr-saved-chips > button,
+.qr-saved-chips > .pill {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.qr-saved-chips > button:hover,
+.qr-saved-chips > .pill:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .zen-pad-amt-btn:active,
+  .qr-saved-chips > button:active,
+  .qr-saved-chips > .pill:active {
+    transform: scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

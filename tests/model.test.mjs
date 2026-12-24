@@ -1160,3 +1160,60 @@ test('v8 offline jsQR round-trip decode, Campus QR matching, MCC guessing, SMS a
   assert.deepEqual(s.savedPayees[0].smsAliases, ['NIGHT MESS', 'nm canteen']);
   assert.equal(s.savedPayees[0].scannedAt, '2026-12-24T10:00:00.000Z');
 });
+
+test('v9 device-local scan-pay prefs (preferredPayApp, autoLaunchPayOnScan) & tr param preservation', () => {
+  const ref = new Date(2026, 11, 24);
+  const empty = createEmptyState(20000, ref);
+  assert.equal(empty.preferredPayApp, 'gpay');
+  assert.equal(empty.autoLaunchPayOnScan, true);
+
+  const sample = createSampleState(ref);
+  assert.equal(sample.preferredPayApp, 'gpay');
+  assert.equal(sample.autoLaunchPayOnScan, true);
+
+  // Normalization: valid 'phonepe', invalid fallback 'gpay', non-boolean defaults to true
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'phonepe', autoLaunchPayOnScan: false }).preferredPayApp, 'phonepe');
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'phonepe', autoLaunchPayOnScan: false }).autoLaunchPayOnScan, false);
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'paytm', autoLaunchPayOnScan: 'yes' }).preferredPayApp, 'gpay');
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'paytm', autoLaunchPayOnScan: 'yes' }).autoLaunchPayOnScan, true);
+
+  // Device-local preservation in mergeStates even when remote is newer
+  const local = validateAndNormalizeState({
+    updatedAt: '2026-12-24T10:00:00.000Z',
+    preferredPayApp: 'gpay',
+    autoLaunchPayOnScan: false,
+  });
+  const remote = validateAndNormalizeState({
+    updatedAt: '2026-12-24T12:00:00.000Z',
+    preferredPayApp: 'phonepe',
+    autoLaunchPayOnScan: true,
+  });
+  const merged = mergeStates(local, remote);
+  assert.equal(merged.preferredPayApp, 'gpay');
+  assert.equal(merged.autoLaunchPayOnScan, false);
+
+  // 'tr' transaction reference preserved in parseUpiQRString + buildUpiPaymentURL
+  const qrWithTr = 'upi://pay?pa=canteen@okaxis&pn=IITD%20Canteen&mc=5812&tr=ORD_20261224_99&am=60';
+  const parsed = parseUpiQRString(qrWithTr);
+  assert.equal(parsed.rawParams.tr, 'ORD_20261224_99');
+  const gpayUrl = buildUpiPaymentURL({
+    app: 'gpay',
+    pa: parsed.pa,
+    pn: parsed.pn,
+    amount: parsed.am,
+    note: 'Snacks',
+    rawParams: parsed.rawParams,
+  });
+  assert.ok(gpayUrl.startsWith('tez://upi/pay?'));
+  assert.match(gpayUrl, /tr=ORD_20261224_99/);
+  const ppUrl = buildUpiPaymentURL({
+    app: 'phonepe',
+    pa: parsed.pa,
+    pn: parsed.pn,
+    amount: parsed.am,
+    note: 'Snacks',
+    rawParams: parsed.rawParams,
+  });
+  assert.ok(ppUrl.startsWith('phonepe://pay?'));
+  assert.match(ppUrl, /tr=ORD_20261224_99/);
+});

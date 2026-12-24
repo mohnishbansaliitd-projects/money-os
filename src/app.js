@@ -232,6 +232,7 @@ const ui = {
   kpSection: 'nightmess',
   kpTrayTotal: 0,
   kpTrayParts: [],
+  kpEditingAmt: false,
   kpCustomTag: '',
   kpUnsorted: false,
   zenRoutinesOpen: false,
@@ -535,6 +536,16 @@ const KP_TAB_LABELS = {
   subs: 'Subs',
 };
 
+function getPadNoteHint(section, amt) {
+  return ui.kpTrayParts.length > 1
+    ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
+    : ui.kpUnsorted
+      ? 'Unsorted · goes to Nightly Sort Queue'
+      : amt > 0
+        ? (BUCKET_MAP[section.bucketId]?.shortName || section.label)
+        : 'Tap amount to type · or +₹50 / +₹20';
+}
+
 function renderKeypadCard(metrics) {
   const section = getActiveKeypadSection();
 
@@ -543,13 +554,7 @@ function renderKeypadCard(metrics) {
   `).join('');
 
   const amt = ui.kpTrayTotal;
-  const noteHint = ui.kpTrayParts.length > 1
-    ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
-    : ui.kpUnsorted
-      ? 'Unsorted · goes to Nightly Sort Queue'
-      : amt > 0
-        ? (BUCKET_MAP[section.bucketId]?.shortName || section.label)
-        : `Tap +₹50 / +₹20 or Presets below`;
+  const noteHint = getPadNoteHint(section, amt);
 
   const yuluStrip = section.id === 'commute'
     ? `
@@ -608,13 +613,16 @@ function renderKeypadCard(metrics) {
   const padAmtStr = formatINR(amt);
   const digitRollHtml = renderDigitRoll(padAmtStr, ui.prevPadAmtStr);
   ui.prevPadAmtStr = padAmtStr;
+  const amtDisplayHtml = ui.kpEditingAmt
+    ? `<span class="zen-pad-inline-wrap"><span class="zen-pad-cur">₹</span><input id="zen-pad-inline-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" class="zen-pad-inline-input" placeholder="0" value="${amt > 0 ? esc(amt) : ''}" aria-label="Type exact amount"></span>`
+    : `<button type="button" class="zen-pad-amt-btn zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt" data-action="kp-edit-amt" aria-label="Tap to type exact amount">${digitRollHtml}</button>`;
 
   return `
     <div class="zen-pad" aria-label="Quick-log action pad">
       <div class="zen-cat-bar" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
       <div class="zen-pad-display">
         <div class="zen-pad-amt-row">
-          <span class="zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt">${digitRollHtml}</span>
+          <span id="zen-pad-amt-slot">${amtDisplayHtml}</span>
           <span id="zen-pad-clear-wrap">${amt > 0 ? `<button type="button" class="zen-pad-clear" data-action="kp-tray-clear" aria-label="Clear amount">${icon('x', 13)}</button>` : ''}</span>
         </div>
         <div class="zen-pad-note" id="zen-pad-note">${esc(noteHint)}</div>
@@ -1659,14 +1667,32 @@ function closeSheet() {
   sheetBackdrop.setAttribute('aria-hidden', 'true');
 }
 
-function openPaySheet(preferredApp = null, initialMode = 'scan', autoStartCam = false) {
+function launchUpiApp(url) {
+  window.__lastUpiLaunchUrl = url;
+  const a = document.createElement('a');
+  a.href = url;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function getPreferredPayApp() {
+  return state.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay';
+}
+
+function openPaySheet(preferredApp = null, initialMode = 'scan', autoStartCam = true) {
   const section = getActiveKeypadSection();
   const payees = state.savedPayees || [];
   const defaultPayee = payees[0] || null;
+  const resolvedApp = preferredApp === 'phonepe' || preferredApp === 'gpay'
+    ? preferredApp
+    : getPreferredPayApp();
   ui.sheet = {
     type: 'pay',
     mode: initialMode, // 'scan' | 'directory'
-    preferredApp: preferredApp || null,
+    preferredApp: resolvedApp,
     selectedPayeeId: defaultPayee ? defaultPayee.id : null,
     amount: ui.kpTrayTotal > 0 ? ui.kpTrayTotal : '',
     note: ui.kpCustomTag && !ui.kpCustomTag.trim().startsWith('#')
@@ -1713,7 +1739,8 @@ async function startLiveQrScan() {
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
     });
     if (!ui.sheet || ui.sheet.type !== 'pay') {
       stream.getTracks().forEach((t) => t.stop());
@@ -1726,6 +1753,9 @@ async function startLiveQrScan() {
     renderSheet();
     const video = document.getElementById('qr-scan-video');
     if (video) {
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('webkit-playsinline', '');
       video.srcObject = stream;
       try {
         await video.play();
@@ -1745,11 +1775,18 @@ async function startLiveQrScan() {
         scanDecoding = false;
       }, 180);
     }
-  } catch {
+  } catch (err) {
     stopScanCamera();
     if (!ui.sheet || ui.sheet.type !== 'pay') return;
     ui.sheet.cameraActive = false;
-    ui.sheet.cameraMsg = 'Camera permission denied — tap Photo / Gallery or Paste QR below.';
+    const errName = err?.name || '';
+    if (errName === 'NotAllowedError') {
+      ui.sheet.cameraMsg = 'Camera access blocked — allow Camera in Safari Settings, or use Photo / Gallery.';
+    } else if (errName === 'NotFoundError') {
+      ui.sheet.cameraMsg = 'No camera found — use Photo / Gallery or Paste QR.';
+    } else {
+      ui.sheet.cameraMsg = 'Camera unavailable — tap Photo / Gallery or Paste QR below.';
+    }
     renderSheet();
   }
 }
@@ -1772,7 +1809,7 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
   ui.sheet.pasteOpen = false;
   ui.sheet.draftQr = rawText;
 
-  const matched = findSavedPayeeByQR(state.savedPayees, parsed);
+  let matched = findSavedPayeeByQR(state.savedPayees, parsed);
   const guess = guessBucketFromQR(parsed);
 
   if (ui.sheet.mode === 'directory') {
@@ -1794,7 +1831,7 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
   }
 
   // Scan & Pay mode
-  ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: !matched, guess };
+  let autoSaved = false;
   if (matched) {
     ui.sheet.selectedPayeeId = matched.id;
     ui.sheet.bucketId = matched.bucketId;
@@ -1804,9 +1841,9 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
       ? parsed.rawParams
       : (matched.rawParams || {});
     ui.sheet.cameraMsg = '';
+    ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: false, autoSaved: false, guess };
   } else {
     ui.sheet.selectedPayeeId = null;
-    ui.sheet.saveScannedCheck = true;
     ui.sheet.draftPa = parsed.pa;
     ui.sheet.draftPn = parsed.pn || '';
     ui.sheet.draftName = parsed.pn || guess.note || parsed.pa.split('@')[0];
@@ -1817,13 +1854,81 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
     ui.sheet.tags = [...(guess.tags || [])];
     ui.sheet.note = parsed.tn || ui.sheet.draftName;
     ui.sheet.cameraMsg = '';
+
+    // Auto-save newly scanned Campus QR immediately so it's registered for future scans & SMS auto-match
+    if (ui.sheet.saveScannedCheck) {
+      const updated = upsertSavedPayee(state, {
+        id: makeId('payee'),
+        name: ui.sheet.draftName,
+        pa: parsed.pa,
+        pn: parsed.pn || ui.sheet.draftName,
+        bucketId: ui.sheet.draftBucket,
+        tags: [...(ui.sheet.tags || [])],
+        rawParams: parsed.rawParams || {},
+        scannedAt: new Date().toISOString(),
+      });
+      commitState(updated);
+      const saved = (state.savedPayees || []).find((p) => p.pa === parsed.pa && p.name === ui.sheet.draftName)
+        || (state.savedPayees || []).find((p) => p.pa === parsed.pa)
+        || null;
+      if (saved) {
+        matched = saved;
+        ui.sheet.selectedPayeeId = saved.id;
+        autoSaved = true;
+      }
+      scheduleCloudPush();
+    }
+    ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: !matched, autoSaved, guess };
   }
 
   if (parsed.am && (!ui.sheet.amount || Number(ui.sheet.amount) <= 0)) {
     ui.sheet.amount = parsed.am;
   }
+
+  const autoLaunch = state.autoLaunchPayOnScan !== false;
+  if (autoLaunch) {
+    const appKey = getPreferredPayApp();
+    const appLabel = appKey === 'gpay' ? 'GPay' : 'PhonePe';
+    const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
+    const pa = parsed.pa || matched?.pa || '';
+    const pn = parsed.pn || matched?.pn || matched?.name || '';
+    const rawParams = (parsed.rawParams && Object.keys(parsed.rawParams).length)
+      ? parsed.rawParams
+      : (matched?.rawParams || {});
+    const note = String(ui.sheet.note || matched?.name || pn || 'UPI Payment').trim();
+
+    // Save pendingPayment FIRST so the return banner survives iOS app switching!
+    if (amount > 0) {
+      commitState(setPendingPayment(state, {
+        amount,
+        payeeName: matched?.name || ui.sheet.draftName || pn || note,
+        pa,
+        bucketId: matched?.bucketId || ui.sheet.bucketId || 'campus',
+        note,
+        tags: matched?.tags?.length ? [...matched.tags] : [...(ui.sheet.tags || [])],
+        app: appLabel,
+      }));
+    }
+
+    const url = buildUpiPaymentURL({
+      app: appKey,
+      pa,
+      pn,
+      amount,
+      note,
+      rawParams,
+    });
+
+    render();
+    renderSheet();
+    showToast(`Opening ${appLabel}${amount > 0 ? ` · ${formatINR(amount)}` : ''}…`);
+    launchUpiApp(url);
+    return true;
+  }
+
+  render();
   renderSheet();
-  showToast(matched ? `Recognized ${matched.name}` : `New QR: ${ui.sheet.draftName}`);
+  showToast(matched ? (autoSaved ? `Saved & recognized ${matched.name}` : `Recognized ${matched.name}`) : `New QR: ${ui.sheet.draftName}`);
   return true;
 }
 
@@ -1835,12 +1940,39 @@ function renderPaySheet() {
   const amtNum = Math.max(0, Math.round(Number(s.amount) || 0));
   const amtSuffix = amtNum > 0 ? ` ${formatINR(amtNum)}` : '';
 
+  const preferredApp = getPreferredPayApp();
+  const preferredLabel = preferredApp === 'gpay' ? 'GPay' : 'PhonePe';
+  const autoLaunch = state.autoLaunchPayOnScan !== false;
+  const quickSavedPayees = payees.filter((p) => (p.pa || '').trim().length > 0);
+  const savedChipsHtml = quickSavedPayees.length
+    ? `
+      <div class="qr-saved-chips" role="list" aria-label="Quick saved campus QRs">
+        ${quickSavedPayees.map((p) => `
+          <button type="button" class="pill${selected && selected.id === p.id ? ' active' : ''}" data-action="pay-select-payee" data-id="${esc(p.id)}">${esc(p.name)}</button>
+        `).join('')}
+      </div>
+    `
+    : '';
+
+  const prefRowHtml = `
+    <div class="qr-app-pref-row">
+      <div class="segmented" role="group" aria-label="Default payment app">
+        <button type="button" class="seg-btn${preferredApp === 'gpay' ? ' active' : ''}" data-action="pay-set-app" data-app="gpay">GPay</button>
+        <button type="button" class="seg-btn${preferredApp === 'phonepe' ? ' active' : ''}" data-action="pay-set-app" data-app="phonepe">PhonePe</button>
+      </div>
+      <label class="qr-save-toggle">
+        <input type="checkbox" id="qr-autolaunch-check" data-action="pay-toggle-autolaunch"${autoLaunch ? ' checked' : ''}>
+        <span>Auto-open ${esc(preferredLabel)}</span>
+      </label>
+    </div>
+  `;
+
   const scannerStageHtml = (s.cameraActive || s.mode === 'scan')
     ? `
       <div>
         ${s.cameraActive ? `
           <div class="qr-scanner-stage">
-            <video id="qr-scan-video" class="qr-video" playsinline muted autoplay></video>
+            <video id="qr-scan-video" class="qr-video" playsinline webkit-playsinline muted autoplay></video>
             <div class="qr-reticle${s.cameraLocked ? ' is-locked' : ' is-scanning'}"></div>
           </div>
         ` : ''}
@@ -1876,7 +2008,7 @@ function renderPaySheet() {
         <div class="qr-match-banner">
           <span class="row" style="gap:6px;min-width:0;align-items:center;">
             <span class="sage" style="display:inline-flex;flex-shrink:0;">${icon('check', 15)}</span>
-            <span style="min-width:0;">Recognized: <strong>${esc(scanned.matchedPayee.name)}</strong> · ${esc(BUCKET_MAP[scanned.matchedPayee.bucketId]?.shortName || scanned.matchedPayee.bucketId)}</span>
+            <span style="min-width:0;">${scanned.autoSaved ? 'Saved' : 'Recognized'}: <strong>${esc(scanned.matchedPayee.name)}</strong> · ${esc(BUCKET_MAP[scanned.matchedPayee.bucketId]?.shortName || scanned.matchedPayee.bucketId)}</span>
           </span>
           <button type="button" class="muted" style="font-size:11px;font-weight:600;flex-shrink:0;" data-action="pay-clear-scan">Clear</button>
         </div>
@@ -1954,6 +2086,16 @@ function renderPaySheet() {
 
   const copyPaTarget = (s.mode === 'scan' && scanned?.parsed?.pa) || selected?.pa || '';
 
+  const payButtonsHtml = preferredApp === 'gpay'
+    ? `
+      <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
+      <button type="button" class="btn btn-secondary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
+    `
+    : `
+      <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
+      <button type="button" class="btn btn-secondary" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
+    `;
+
   const bodyHtml = s.mode === 'directory'
     ? `
       <div class="row" style="gap:8px;flex-wrap:wrap;">
@@ -1969,6 +2111,7 @@ function renderPaySheet() {
     `
     : `
       ${scannerStageHtml}
+      ${savedChipsHtml}
       ${pasteBoxHtml}
       ${matchBannerHtml}
       <div class="field">
@@ -1977,21 +2120,21 @@ function renderPaySheet() {
           <button type="button" class="stepper-btn" data-action="pay-step" data-delta="20">+20</button>
           <div class="amount-input-wrap">
             <span class="amount-input-cur">₹</span>
-            <input id="pay-amount-input" type="number" inputmode="numeric" min="0" step="1" class="amount-input" placeholder="0" value="${esc(s.amount)}" style="${amountInputStyle(s.amount)}">
+            <input id="pay-amount-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" class="amount-input" placeholder="0" value="${esc(s.amount)}" style="${amountInputStyle(s.amount)}" aria-label="Payment amount">
           </div>
           <button type="button" class="stepper-btn" data-action="pay-step" data-delta="50">+50</button>
         </div>
         <input id="pay-note-input" type="text" class="input mt-8" style="min-height:40px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
       </div>
+      ${prefRowHtml}
       <div class="field">
         <span class="field-label">Launch Payment App</span>
         <div class="pay-cta-grid">
-          <button type="button" class="btn btn-primary" data-action="pay-launch" data-app="phonepe" id="pay-btn-phonepe">Pay${esc(amtSuffix)} · PhonePe</button>
-          <button type="button" class="btn btn-secondary" style="${s.preferredApp === 'gpay' ? 'border-color:var(--ink);' : ''}" data-action="pay-launch" data-app="gpay" id="pay-btn-gpay">Pay${esc(amtSuffix)} · GPay</button>
+          ${payButtonsHtml}
         </div>
         ${copyPaTarget ? `<button type="button" class="btn btn-secondary btn-sm btn-block mt-8" data-action="pay-copy-pa" data-pa="${esc(copyPaTarget)}">${icon('copy', 14)} Copy UPI ID (${esc(copyPaTarget)})</button>` : ''}
       </div>
-      <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
+      <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>tr</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
     `;
 
   sheetEl.innerHTML = `
@@ -2384,7 +2527,7 @@ function syncKeypadTrayLive() {
 
   const section = getActiveKeypadSection();
   const amtEl = document.getElementById('zen-pad-amt');
-  if (amtEl) {
+  if (amtEl && !ui.kpEditingAmt) {
     const padAmtStr = formatINR(amt);
     amtEl.innerHTML = renderDigitRoll(padAmtStr, ui.prevPadAmtStr);
     ui.prevPadAmtStr = padAmtStr;
@@ -2398,19 +2541,26 @@ function syncKeypadTrayLive() {
   }
   const noteEl = document.getElementById('zen-pad-note');
   if (noteEl) {
-    noteEl.textContent = ui.kpTrayParts.length > 1
-      ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
-      : ui.kpUnsorted
-        ? 'Unsorted · goes to Nightly Sort Queue'
-        : amt > 0
-          ? (BUCKET_MAP[section.bucketId]?.shortName || section.label)
-          : 'Tap +₹50 / +₹20 or Presets below';
+    noteEl.textContent = getPadNoteHint(section, amt);
   }
   const suf = amt > 0 ? ` ${formatINR(amt)}` : '';
   const logBtn = document.getElementById('zen-cta-log-btn');
   if (logBtn) logBtn.textContent = amt > 0 ? `Log${suf}` : 'Log';
   const payBtn = document.getElementById('zen-cta-pay-btn');
   if (payBtn) payBtn.textContent = amt > 0 ? `Pay${suf}` : 'Pay';
+}
+
+function commitInlinePadAmt() {
+  if (!ui.kpEditingAmt) return;
+  ui.kpEditingAmt = false;
+  const slot = document.getElementById('zen-pad-amt-slot');
+  if (!slot) return;
+  const amt = ui.kpTrayTotal;
+  const padAmtStr = formatINR(amt);
+  const digitRollHtml = renderDigitRoll(padAmtStr, ui.prevPadAmtStr);
+  ui.prevPadAmtStr = padAmtStr;
+  slot.innerHTML = `<button type="button" class="zen-pad-amt-btn zen-pad-amt${amt === 0 ? ' is-zero' : ''}" id="zen-pad-amt" data-action="kp-edit-amt" aria-label="Tap to type exact amount">${digitRollHtml}</button>`;
+  syncKeypadTrayLive();
 }
 
 function addCustomTagToSheet() {
@@ -2567,6 +2717,7 @@ document.addEventListener('click', async (e) => {
   const tabBtn = e.target.closest('.tab-btn[data-tab]');
   if (tabBtn) {
     stopScanCamera();
+    ui.kpEditingAmt = false;
     ui.tab = tabBtn.dataset.tab;
     render();
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -2614,7 +2765,16 @@ document.addEventListener('click', async (e) => {
   }
 
   const actionEl = e.target.closest('[data-action]');
-  if (!actionEl) return;
+  if (!actionEl) {
+    const amtWrap = e.target.closest('.amount-input-wrap');
+    if (amtWrap) {
+      const targetInput = amtWrap.querySelector('input');
+      if (targetInput && document.activeElement !== targetInput) {
+        targetInput.focus();
+      }
+    }
+    return;
+  }
   const action = actionEl.dataset.action;
 
   switch (action) {
@@ -2722,12 +2882,31 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'open-pay-sheet':
-      openPaySheet(actionEl.dataset.app || null, 'scan', false);
+      ui.kpEditingAmt = false;
+      openPaySheet(actionEl.dataset.app || null, 'scan', true);
       break;
 
     case 'open-scan-pay':
+      ui.kpEditingAmt = false;
       openPaySheet(null, 'scan', true);
       break;
+
+    case 'pay-set-app': {
+      const appKey = actionEl.dataset.app === 'phonepe' ? 'phonepe' : 'gpay';
+      state = { ...state, preferredPayApp: appKey };
+      saveState(state);
+      if (ui.sheet?.type === 'pay') {
+        ui.sheet.preferredApp = appKey;
+        renderSheet();
+      }
+      break;
+    }
+
+    case 'pay-toggle-autolaunch': {
+      state = { ...state, autoLaunchPayOnScan: Boolean(actionEl.checked) };
+      saveState(state);
+      break;
+    }
 
     case 'pay-mode': {
       if (!ui.sheet || ui.sheet.type !== 'pay') return;
@@ -2847,6 +3026,9 @@ document.addEventListener('click', async (e) => {
       if (!ui.sheet || ui.sheet.type !== 'pay') return;
       const payee = (state.savedPayees || []).find((p) => p.id === actionEl.dataset.id);
       if (!payee) return;
+      if (ui.sheet.scannedQR?.parsed?.pa && ui.sheet.scannedQR.parsed.pa !== payee.pa) {
+        ui.sheet.scannedQR = null;
+      }
       ui.sheet.selectedPayeeId = payee.id;
       ui.sheet.bucketId = payee.bucketId;
       ui.sheet.tags = [...(payee.tags || [])];
@@ -3011,7 +3193,7 @@ document.addEventListener('click', async (e) => {
 
       closeSheet();
       render();
-      window.location.href = url;
+      launchUpiApp(url);
       break;
     }
 
@@ -3044,7 +3226,25 @@ document.addEventListener('click', async (e) => {
       break;
 
     // --- Keypad Controls ---
+    case 'kp-edit-amt': {
+      ui.kpEditingAmt = true;
+      const slot = document.getElementById('zen-pad-amt-slot');
+      if (slot) {
+        const val = ui.kpTrayTotal > 0 ? String(ui.kpTrayTotal) : '';
+        slot.innerHTML = `<span class="zen-pad-inline-wrap"><span class="zen-pad-cur">₹</span><input id="zen-pad-inline-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" class="zen-pad-inline-input" placeholder="0" value="${esc(val)}" aria-label="Type exact amount"></span>`;
+        const inp = document.getElementById('zen-pad-inline-input');
+        if (inp) {
+          inp.focus();
+          if (val) {
+            try { inp.select(); } catch {}
+          }
+        }
+      }
+      break;
+    }
+
     case 'kp-tab': {
+      ui.kpEditingAmt = false;
       ui.kpSection = actionEl.dataset.section || 'nightmess';
       ui.kpTrayTotal = 0;
       ui.kpTrayParts = [];
@@ -3053,6 +3253,7 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'kp-bracket': {
+      ui.kpEditingAmt = false;
       const amt = Math.round(Number(actionEl.dataset.amount) || 0);
       if (amt <= 0) return;
       ui.kpTrayTotal += amt;
@@ -3068,6 +3269,7 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'kp-tray-clear': {
+      ui.kpEditingAmt = false;
       ui.kpTrayTotal = 0;
       ui.kpTrayParts = [];
       ui.kpCustomTag = '';
@@ -3077,6 +3279,7 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'kp-tray-log': {
+      ui.kpEditingAmt = false;
       if (ui.kpTrayTotal <= 0) {
         triggerPadShake();
         showToast('Tap +₹50 / +₹20 or pick a preset');
@@ -3806,6 +4009,18 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const id = e.target.id;
 
+  // Direct tap-to-type inline keypad input (no re-render, keeps focus + iOS numeric keyboard)
+  if (id === 'zen-pad-inline-input') {
+    const cleaned = e.target.value.replace(/\D/g, '');
+    const clamped = cleaned ? Math.min(99999, Number(cleaned)) : 0;
+    const nextVal = cleaned ? String(clamped) : '';
+    if (e.target.value !== nextVal) e.target.value = nextVal;
+    ui.kpTrayTotal = clamped;
+    ui.kpTrayParts = [];
+    syncKeypadTrayLive();
+    return;
+  }
+
   // Keypad custom amount slider & numeric input
   if (id === 'kp-amt-slider') {
     ui.kpTrayTotal = Math.max(0, Math.round(Number(e.target.value) || 0));
@@ -3849,9 +4064,13 @@ document.addEventListener('input', (e) => {
   if (!ui.sheet) return;
   if (ui.sheet.type === 'pay') {
     if (id === 'pay-amount-input') {
-      ui.sheet.amount = e.target.value;
-      syncAmountInputWidth(e.target, e.target.value);
-      const n = Math.max(0, Math.round(Number(e.target.value) || 0));
+      const cleaned = e.target.value.replace(/\D/g, '');
+      const clamped = cleaned ? Math.min(99999, Number(cleaned)) : 0;
+      const nextVal = cleaned ? String(clamped) : '';
+      if (e.target.value !== nextVal) e.target.value = nextVal;
+      ui.sheet.amount = nextVal;
+      syncAmountInputWidth(e.target, nextVal);
+      const n = clamped;
       const suf = n > 0 ? ` ${formatINR(n)}` : '';
       const pBtn = document.getElementById('pay-btn-phonepe');
       const gBtn = document.getElementById('pay-btn-gpay');
@@ -3923,10 +4142,25 @@ document.addEventListener('input', (e) => {
   }
 });
 
+// Commit inline keypad edit on blur (short guard so clicking Log/Pay/+₹50/Clear completes cleanly first)
+document.addEventListener('blur', (e) => {
+  if (e.target.id !== 'zen-pad-inline-input') return;
+  setTimeout(() => {
+    if (!ui.kpEditingAmt) return;
+    if (document.activeElement?.id === 'zen-pad-inline-input') return;
+    commitInlinePadAmt();
+  }, 120);
+}, true);
+
 // Keyboard shortcuts
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.sheet) {
     closeSheet();
+    return;
+  }
+  if (e.key === 'Enter' && e.target.id === 'zen-pad-inline-input') {
+    e.preventDefault();
+    commitInlinePadAmt();
     return;
   }
   if (e.key === 'Enter' && e.target.id === 'tx-custom-tag') {

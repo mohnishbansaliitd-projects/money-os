@@ -10165,6 +10165,17 @@ export async function decodeQRFromVideo(videoEl, scratchCanvas) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
   ctx.drawImage(videoEl, 0, 0, w, h);
+  const fullHit = decodeQRFromCanvas(canvas);
+  if (fullHit) return fullHit;
+
+  // 3) Fast second pass: center 72% square crop (<=480px) so distant campus QR standees lock fast on iPhone Safari
+  const side = Math.max(1, Math.round(Math.min(vw, vh) * 0.72));
+  const sx = Math.max(0, Math.round((vw - side) / 2));
+  const sy = Math.max(0, Math.round((vh - side) / 2));
+  const cropDim = Math.min(480, side);
+  if (canvas.width !== cropDim) canvas.width = cropDim;
+  if (canvas.height !== cropDim) canvas.height = cropDim;
+  ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, cropDim, cropDim);
   return decodeQRFromCanvas(canvas);
 }
 

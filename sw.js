@@ -1,7 +1,7 @@
-// Money OS — IITD Edition (v8)
+// Money OS — IITD Edition (v9)
 // Offline-first cache-first Service Worker
 
-const CACHE_NAME = 'money-os-v8';
+const CACHE_NAME = 'money-os-v9';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
