@@ -1,0 +1,1631 @@
+// Money OS — IITD Edition (v3)
+// Pure, zero-dependency domain model & financial engine (ES module)
+
+export const RING_FENCE_IDS = ['protein', 'wishlist', 'buffer'];
+export const CAMPUS_IDS = ['campus', 'sda', 'commute', 'essentials', 'subscriptions', 'books'];
+export const DISCRETIONARY_IDS = ['parties', ...CAMPUS_IDS];
+
+export const BUCKETS = [
+  {
+    id: 'protein',
+    name: 'Protein & Gym Fuel',
+    shortName: 'Protein',
+    group: 'ringfence',
+    icon: 'dumbbell',
+    tier15: 3800,
+    tier20: 4200,
+    ratio: 0.21,
+  },
+  {
+    id: 'wishlist',
+    name: 'Wishlist Fund',
+    shortName: 'Wishlist',
+    group: 'ringfence',
+    icon: 'gift',
+    tier15: 1800,
+    tier20: 3000,
+    ratio: 0.15,
+  },
+  {
+    id: 'buffer',
+    name: 'Buffer / Starter SIP',
+    shortName: 'Buffer & SIP',
+    group: 'ringfence',
+    icon: 'shield',
+    tier15: 1000,
+    tier20: 2000,
+    ratio: 0.10,
+  },
+  {
+    id: 'campus',
+    name: 'Nescafe & Night Mess',
+    shortName: 'Nescafe & Mess',
+    group: 'campus',
+    icon: 'coffee',
+    tier15: 1800,
+    tier20: 2000,
+    ratio: 0.10,
+  },
+  {
+    id: 'sda',
+    name: 'SDA Market & Delivery',
+    shortName: 'SDA & Food',
+    group: 'campus',
+    icon: 'utensils',
+    tier15: 1200,
+    tier20: 1600,
+    ratio: 0.08,
+  },
+  {
+    id: 'parties',
+    name: 'Delhi Parties, Liquor & Uber',
+    shortName: 'Parties & Out',
+    group: 'party',
+    icon: 'moon',
+    tier15: 3400,
+    tier20: 5000,
+    ratio: 0.25,
+  },
+  {
+    id: 'commute',
+    name: 'Auto, Yulu & Metro',
+    shortName: 'Auto & Yulu',
+    group: 'campus',
+    icon: 'train',
+    tier15: 600,
+    tier20: 700,
+    ratio: 0.035,
+  },
+  {
+    id: 'essentials',
+    name: 'Essentials & Body Wash',
+    shortName: 'Essentials',
+    group: 'campus',
+    icon: 'droplet',
+    tier15: 600,
+    tier20: 600,
+    ratio: 0.03,
+  },
+  {
+    id: 'subscriptions',
+    name: 'Subscriptions',
+    shortName: 'Subs',
+    group: 'campus',
+    icon: 'repeat',
+    tier15: 400,
+    tier20: 500,
+    ratio: 0.025,
+  },
+  {
+    id: 'books',
+    name: 'Books & Personal Growth',
+    shortName: 'Books',
+    group: 'campus',
+    icon: 'book',
+    tier15: 400,
+    tier20: 400,
+    ratio: 0.02,
+  },
+];
+
+export const BUCKET_MAP = Object.fromEntries(BUCKETS.map((b) => [b.id, b]));
+
+export const KEYPAD_SECTIONS = [
+  {
+    id: 'nightmess',
+    label: 'Night Mess',
+    bucketId: 'campus',
+    tags: ['#night-mess', '#campus'],
+    mode: 'brackets',
+    note: 'Night Mess',
+    items: [],
+  },
+  {
+    id: 'nescafe',
+    label: 'Nescafe',
+    bucketId: 'campus',
+    tags: ['#nescafe', '#campus'],
+    items: [
+      { id: 'kp-nc-coffee', label: 'Coffee', amount: 20, bucketId: 'campus', tags: ['#nescafe', '#campus'], note: 'Nescafe Coffee', icon: 'coffee' },
+      { id: 'kp-nc-sandwich', label: 'Sandwich', amount: 30, bucketId: 'campus', tags: ['#nescafe', '#sandwich', '#campus'], note: 'Nescafe Sandwich', icon: 'utensils' },
+      { id: 'kp-nc-patties-30', label: 'Patties', amount: 30, bucketId: 'campus', tags: ['#nescafe', '#patties', '#campus'], note: 'Nescafe Patties', icon: 'utensils' },
+      { id: 'kp-nc-patties-40', label: 'Patties', amount: 40, bucketId: 'campus', tags: ['#nescafe', '#patties', '#campus'], note: 'Nescafe Patties', icon: 'utensils' },
+      { id: 'kp-nc-corn', label: 'Sweet Corn', amount: 40, bucketId: 'campus', tags: ['#nescafe', '#sweet-corn', '#campus'], note: 'Sweet Corn', icon: 'utensils' },
+      { id: 'kp-nc-cold', label: 'Cold Coffee', amount: 50, bucketId: 'campus', tags: ['#nescafe', '#cafe', '#campus'], note: 'Cold Coffee', icon: 'cup' },
+    ],
+  },
+  {
+    id: 'sda',
+    label: 'SDA',
+    bucketId: 'sda',
+    tags: ['#sda', '#food'],
+    items: [
+      { id: 'kp-sda-momos', label: 'Momos', amount: 70, bucketId: 'sda', tags: ['#sda', '#momos', '#food'], note: 'SDA Momos', icon: 'utensils' },
+      { id: 'kp-sda-coffee', label: 'Coffee', amount: 80, bucketId: 'sda', tags: ['#sda', '#cafe'], note: 'SDA Coffee', icon: 'cup' },
+      { id: 'kp-sda-rajma', label: 'Rajma Chawal', amount: 90, bucketId: 'sda', tags: ['#sda', '#food'], note: 'Rajma Chawal', icon: 'utensils' },
+      { id: 'kp-sda-snacks', label: 'Snacks', amount: 100, bucketId: 'sda', tags: ['#sda', '#food'], note: 'SDA Snacks', icon: 'utensils' },
+      { id: 'kp-sda-lunch', label: 'Basic Lunch', amount: 150, bucketId: 'sda', tags: ['#sda', '#food'], note: 'SDA Lunch', icon: 'utensils' },
+      { id: 'kp-sda-delivery', label: 'Swiggy/Zomato', amount: 250, bucketId: 'sda', tags: ['#swiggy', '#zomato', '#food'], note: 'Swiggy / Zomato', icon: 'utensils' },
+    ],
+  },
+  {
+    id: 'commute',
+    label: 'Auto / Yulu',
+    bucketId: 'commute',
+    tags: ['#commute'],
+    items: [
+      { id: 'kp-cm-auto-10', label: 'Auto', amount: 10, bucketId: 'commute', tags: ['#auto', '#commute'], note: 'Auto', icon: 'car' },
+      { id: 'kp-cm-auto-15', label: 'Auto', amount: 15, bucketId: 'commute', tags: ['#auto', '#commute'], note: 'Auto', icon: 'car' },
+      { id: 'kp-cm-auto-20', label: 'Auto', amount: 20, bucketId: 'commute', tags: ['#auto', '#commute'], note: 'Auto', icon: 'car' },
+      { id: 'kp-cm-metro', label: 'Metro', amount: 40, bucketId: 'commute', tags: ['#metro', '#commute'], note: 'Delhi Metro', icon: 'train' },
+      { id: 'kp-cm-yulu-topup', label: 'Yulu Top-Up', amount: 500, bucketId: 'commute', tags: ['#yulu', '#commute'], note: 'Yulu Wallet Top-Up', icon: 'train', yuluTopUp: 500 },
+      { id: 'kp-cm-yulu-ride', label: 'Yulu Ride', amount: 20, bucketId: 'commute', tags: ['#yulu', '#commute'], note: 'Yulu Ride', icon: 'train', yuluRide: 20 },
+    ],
+  },
+  {
+    id: 'parties',
+    label: 'Delivery / Party',
+    bucketId: 'parties',
+    tags: ['#party'],
+    items: [
+      { id: 'kp-pt-swiggy', label: 'Swiggy', amount: 250, bucketId: 'sda', tags: ['#swiggy', '#food'], note: 'Swiggy Order', icon: 'utensils' },
+      { id: 'kp-pt-zomato', label: 'Zomato', amount: 300, bucketId: 'sda', tags: ['#zomato', '#food'], note: 'Zomato Order', icon: 'utensils' },
+      { id: 'kp-pt-uber', label: 'Split Uber', amount: 250, bucketId: 'parties', tags: ['#uber', '#split', '#delhi'], note: 'Split Uber', icon: 'car' },
+      { id: 'kp-pt-outing', label: 'Outing', amount: 500, bucketId: 'parties', tags: ['#delhi', '#party'], note: 'Delhi Outing', icon: 'moon' },
+      { id: 'kp-pt-night', label: 'Party Night', amount: 1500, bucketId: 'parties', tags: ['#party', '#delhi'], note: 'Party Night', icon: 'moon' },
+    ],
+  },
+  {
+    id: 'essentials',
+    label: 'Essentials',
+    bucketId: 'essentials',
+    tags: ['#essentials'],
+    items: [
+      { id: 'kp-es-wash', label: 'Body Wash', amount: 250, bucketId: 'essentials', tags: ['#body-wash', '#grooming'], note: 'Body Wash', icon: 'droplet' },
+      { id: 'kp-es-toiletries', label: 'Toiletries', amount: 150, bucketId: 'essentials', tags: ['#grooming'], note: 'Toiletries', icon: 'droplet' },
+      { id: 'kp-es-haircut', label: 'Haircut', amount: 180, bucketId: 'essentials', tags: ['#grooming'], note: 'Haircut', icon: 'droplet' },
+      { id: 'kp-es-laundry', label: 'Laundry', amount: 100, bucketId: 'essentials', tags: ['#campus'], note: 'Laundry', icon: 'droplet' },
+      { id: 'kp-es-groceries', label: 'Groceries', amount: 120, bucketId: 'essentials', tags: ['#food'], note: 'Groceries', icon: 'utensils' },
+    ],
+  },
+  {
+    id: 'subs',
+    label: 'Subs',
+    bucketId: 'subscriptions',
+    tags: ['#subscription'],
+    items: [
+      { id: 'kp-sub-spotify', label: 'Spotify', amount: 59, bucketId: 'subscriptions', tags: ['#subscription'], note: 'Spotify Student', icon: 'repeat' },
+      { id: 'kp-sub-icloud', label: 'iCloud', amount: 75, bucketId: 'subscriptions', tags: ['#subscription'], note: 'iCloud+ 50GB', icon: 'repeat' },
+      { id: 'kp-sub-yt', label: 'YouTube', amount: 149, bucketId: 'subscriptions', tags: ['#subscription'], note: 'YouTube Premium', icon: 'repeat' },
+      { id: 'kp-sub-ai', label: 'AI / App', amount: 200, bucketId: 'subscriptions', tags: ['#subscription'], note: 'AI / App Sub', icon: 'repeat' },
+      { id: 'kp-sub-other', label: 'Other Sub', amount: 100, bucketId: 'subscriptions', tags: ['#subscription'], note: 'Subscription', icon: 'repeat' },
+    ],
+  },
+];
+
+export const QUICK_PRESETS = [
+  { id: 'nescafe', label: 'Nescafe', amount: 20, bucketId: 'campus', tags: ['#nescafe', '#campus'], icon: 'coffee', note: 'Nescafe' },
+  { id: 'patties', label: 'Patties', amount: 30, bucketId: 'campus', tags: ['#nescafe', '#patties', '#campus'], icon: 'utensils', note: 'Nescafe Patties' },
+  { id: 'sandwich', label: 'Sandwich', amount: 30, bucketId: 'campus', tags: ['#nescafe', '#sandwich', '#campus'], icon: 'utensils', note: 'Nescafe Sandwich' },
+  { id: 'momos', label: 'Momos', amount: 70, bucketId: 'sda', tags: ['#sda', '#momos', '#food'], icon: 'utensils', note: 'SDA Momos' },
+  { id: 'rajma-chawal', label: 'Rajma Chawal', amount: 90, bucketId: 'sda', tags: ['#sda', '#food'], icon: 'utensils', note: 'Rajma Chawal' },
+  { id: 'auto-15', label: 'Auto', amount: 15, bucketId: 'commute', tags: ['#auto', '#commute'], icon: 'car', note: 'Auto' },
+  { id: 'split-uber', label: 'Split Uber', amount: 250, bucketId: 'parties', tags: ['#uber', '#split', '#delhi'], icon: 'car', note: 'Split Uber' },
+  { id: 'party-night', label: 'Party Night', amount: 1500, bucketId: 'parties', tags: ['#party', '#delhi'], icon: 'moon', note: 'Party Night' },
+  { id: 'body-wash', label: 'Body Wash', amount: 250, bucketId: 'essentials', tags: ['#body-wash', '#grooming'], icon: 'droplet', note: 'Body Wash' },
+];
+
+export const SMART_TAGS = [
+  '#night-mess',
+  '#nescafe',
+  '#patties',
+  '#sandwich',
+  '#sweet-corn',
+  '#cafe',
+  '#sda',
+  '#momos',
+  '#swiggy',
+  '#zomato',
+  '#auto',
+  '#yulu',
+  '#metro',
+  '#uber',
+  '#split',
+  '#party',
+  '#liquor',
+  '#protein',
+  '#whey',
+  '#gym',
+  '#body-wash',
+  '#grooming',
+  '#subscription',
+  '#books',
+  '#impulse',
+  '#guilt-free',
+  '#campus',
+  '#commute',
+  '#food',
+  '#delhi',
+  '#psych',
+  '#upi',
+  '#unsorted',
+];
+
+const PARENT_CATEGORIES = ['Nutrition', 'Essentials', 'Academics', 'Gear'];
+const PARENT_STATUS_ORDER = ['to-ask', 'requested', 'got'];
+const TX_SOURCES = ['manual', 'upi-sms', 'upi-csv', 'deeplink'];
+const INVESTING_STEP_KEYS = ['cushion', 'learnBasics', 'directSip'];
+const DELETED_IDS_CAP = 300;
+const DAILY_OTHER_IDS = ['commute', 'essentials', 'subscriptions', 'books'];
+
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAY_LABELS_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAY_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function nowISO() {
+  return new Date().toISOString();
+}
+
+function tsOf(iso) {
+  if (!iso || typeof iso !== 'string') return 0;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function toLocalDate(refDate = new Date()) {
+  if (typeof refDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refDate)) {
+    const [y, m, d] = refDate.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+  const d = refDate instanceof Date ? refDate : new Date(refDate);
+  if (Number.isNaN(d.getTime())) {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function toLocalISO(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function daysInMonthOf(monthKey) {
+  const [y, m] = monthKey.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+function emptyMonthRingFence() {
+  return {
+    protein: false,
+    wishlist: false,
+    buffer: false,
+    credited: { wishlist: 0, buffer: 0 },
+  };
+}
+
+function emptyInvestingChecklist() {
+  return {
+    cushion: false,
+    learnBasics: false,
+    directSip: false,
+  };
+}
+
+function makeId(prefix = 'tx') {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+function capDeletedIds(list) {
+  const map = new Map();
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) continue;
+    const id = entry.id.trim();
+    const deletedAt = typeof entry.deletedAt === 'string' ? entry.deletedAt : nowISO();
+    const prev = map.get(id);
+    if (!prev || tsOf(deletedAt) > tsOf(prev.deletedAt)) {
+      map.set(id, { id, deletedAt });
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => tsOf(b.deletedAt) - tsOf(a.deletedAt))
+    .slice(0, DELETED_IDS_CAP);
+}
+
+export function getBucketCaps(allowance, options = {}) {
+  const amt = Math.round(Number(allowance) || 0);
+  if (amt <= 0) {
+    return Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
+  }
+
+  const step = amt < 1000 ? 1 : 10;
+  let caps;
+  if (amt === 15000) {
+    caps = Object.fromEntries(BUCKETS.map((b) => [b.id, b.tier15]));
+  } else if (amt === 20000) {
+    caps = Object.fromEntries(BUCKETS.map((b) => [b.id, b.tier20]));
+  } else {
+    caps = {};
+    let sum = 0;
+    for (const b of BUCKETS) {
+      const v = Math.round((amt * b.ratio) / step) * step;
+      caps[b.id] = v;
+      sum += v;
+    }
+    const delta = amt - sum;
+    if (delta !== 0) {
+      if (caps.parties + delta >= 0) {
+        caps.parties += delta;
+      } else {
+        caps.wishlist += delta;
+      }
+    }
+  }
+
+  if (options && options.parentsCoverProtein) {
+    const freed = caps.protein || 0;
+    caps.protein = 0;
+    const toBuffer = Math.round((freed * 0.4) / step) * step;
+    const toWishlist = freed - toBuffer;
+    caps.wishlist = (caps.wishlist || 0) + toWishlist;
+    caps.buffer = (caps.buffer || 0) + toBuffer;
+  }
+
+  return caps;
+}
+
+export function getRingFenceTotal(caps) {
+  return (caps.protein || 0) + (caps.wishlist || 0) + (caps.buffer || 0);
+}
+
+export function getWeeklyCampusTarget(allowance, caps) {
+  const amt = Math.round(Number(allowance) || 0);
+  const resolved = caps || getBucketCaps(amt);
+  if (amt === 15000) return 1100;
+  if (amt === 20000) return 1200;
+  const campusTotal = CAMPUS_IDS.reduce((s, id) => s + (resolved[id] || 0), 0);
+  return Math.round(campusTotal / 4.33 / 10) * 10;
+}
+
+export function formatINR(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '₹0';
+  const rounded = Math.round(num);
+  if (rounded === 0) return '₹0';
+  const formatted = Math.abs(rounded).toLocaleString('en-IN');
+  return rounded < 0 ? `-₹${formatted}` : `₹${formatted}`;
+}
+
+export function todayISO(refDate = new Date()) {
+  return toLocalISO(toLocalDate(refDate));
+}
+
+export function monthKeyFromDate(dateStr) {
+  if (typeof dateStr === 'string' && /^\d{4}-\d{2}/.test(dateStr)) {
+    return dateStr.slice(0, 7);
+  }
+  return todayISO().slice(0, 7);
+}
+
+export function nextMonthKey(monthKey) {
+  const [y, m] = String(monthKey).split('-').map(Number);
+  if (!y || !m) return todayISO().slice(0, 7);
+  const nextY = m === 12 ? y + 1 : y;
+  const nextM = m === 12 ? 1 : m + 1;
+  return `${nextY}-${pad2(nextM)}`;
+}
+
+export function prevMonthKey(monthKey) {
+  const [y, m] = String(monthKey).split('-').map(Number);
+  if (!y || !m) return todayISO().slice(0, 7);
+  const prevY = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  return `${prevY}-${pad2(prevM)}`;
+}
+
+export function formatMonthLabel(monthKey) {
+  const [y, m] = String(monthKey).split('-').map(Number);
+  if (!y || !m || m < 1 || m > 12) return String(monthKey || '');
+  return `${MONTH_NAMES_SHORT[m - 1]} ${y}`;
+}
+
+export function getWeekBounds(refDate = new Date()) {
+  const d = toLocalDate(refDate);
+  const dow = d.getDay();
+  const diffToMon = dow === 0 ? -6 : 1 - dow;
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diffToMon);
+  const days = [];
+  for (let i = 0; i < 7; i += 1) {
+    const cur = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    days.push(toLocalISO(cur));
+  }
+  return {
+    start: days[0],
+    end: days[6],
+    days,
+  };
+}
+
+export function normalizeTag(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/^#+/, '')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  if (!cleaned) return '';
+  return `#${cleaned}`;
+}
+
+function normalizeTagsList(tags) {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const t of tags) {
+    const norm = normalizeTag(t);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+function sortTransactions(txs) {
+  return [...txs].sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    const at = a.time || '';
+    const bt = b.time || '';
+    if (at !== bt) return at < bt ? 1 : -1;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+}
+
+export function createEmptyState(allowance = 20000, refDate = new Date()) {
+  const activeMonth = monthKeyFromDate(todayISO(refDate));
+  return {
+    version: 3,
+    allowance: Math.round(Number(allowance) || 20000),
+    theme: 'auto',
+    activeMonth,
+    isSampleData: false,
+    parentsCoverProtein: false,
+    updatedAt: nowISO(),
+    deletedIds: [],
+    investingChecklist: emptyInvestingChecklist(),
+    transactions: [],
+    ringFence: {},
+    wishlistPool: 0,
+    wishlistItems: [],
+    bufferBalance: 0,
+    bufferTarget: 10000,
+    sipBalance: 0,
+    sipMonthlyTarget: 1000,
+    yuluWallet: {
+      balance: 0,
+      lastTopUp: null,
+      ridesLogged: 0,
+    },
+    subscriptions: [],
+    parentAskItems: [],
+    rolloverHistory: [],
+  };
+}
+
+export function createSampleState(refDate = new Date()) {
+  const ref = toLocalDate(refDate);
+  const year = ref.getFullYear();
+  const monthIdx = ref.getMonth();
+  const activeMonth = `${year}-${pad2(monthIdx + 1)}`;
+  const todayDay = ref.getDate();
+
+  const dayDate = (preferredDay) => {
+    const clamped = Math.max(1, Math.min(todayDay, preferredDay));
+    return `${activeMonth}-${pad2(clamped)}`;
+  };
+  const daysAgo = (offset) => {
+    const clamped = Math.max(1, todayDay - offset);
+    return `${activeMonth}-${pad2(clamped)}`;
+  };
+  const atPct = (frac) => Math.max(1, Math.min(todayDay, Math.max(1, Math.round(todayDay * frac))));
+
+  const baseTs = ref.getTime();
+  const stamp = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 12, 0, 0).toISOString();
+  const yuluTopUpDate = dayDate(atPct(0.20));
+
+  const rawTxs = [
+    { id: 'smp-01', date: dayDate(1), amount: 59, bucketId: 'subscriptions', note: 'Spotify Student', tags: ['#subscription'], createdAt: baseTs - 21000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-02', date: dayDate(atPct(0.14)), amount: 40, bucketId: 'commute', note: 'Hauz Khas Metro', tags: ['#metro', '#commute'], createdAt: baseTs - 20000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-03', date: dayDate(atPct(0.18)), amount: 20, bucketId: 'campus', note: 'Nescafe Coffee', tags: ['#nescafe', '#campus'], createdAt: baseTs - 19000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-04', date: yuluTopUpDate, amount: 500, bucketId: 'commute', note: 'Yulu Wallet Top-Up', tags: ['#yulu', '#commute'], createdAt: baseTs - 18000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-05', date: dayDate(atPct(0.25)), amount: 250, bucketId: 'essentials', note: 'Body Wash', tags: ['#body-wash', '#grooming'], createdAt: baseTs - 17000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-06', date: dayDate(atPct(0.30)), amount: 75, bucketId: 'subscriptions', note: 'iCloud+ 50GB', tags: ['#subscription'], createdAt: baseTs - 16000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-07', date: dayDate(atPct(0.34)), amount: 70, bucketId: 'sda', note: 'SDA Momos', tags: ['#sda', '#momos', '#food'], createdAt: baseTs - 15000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-08', date: dayDate(atPct(0.38)), amount: 30, bucketId: 'campus', note: 'Nescafe Patties', tags: ['#nescafe', '#patties', '#campus'], createdAt: baseTs - 14000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-09', date: dayDate(atPct(0.42)), amount: 180, bucketId: 'essentials', note: 'Hostel Haircut', tags: ['#grooming'], createdAt: baseTs - 13000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-10', date: dayDate(atPct(0.48)), amount: 90, bucketId: 'sda', note: 'Rajma Chawal (SDA)', tags: ['#sda', '#food'], createdAt: baseTs - 12000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-11', date: dayDate(atPct(0.52)), amount: 320, bucketId: 'books', note: 'Psychology Book', tags: ['#books', '#psych'], createdAt: baseTs - 11000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-12', date: dayDate(atPct(0.58)), amount: 1500, bucketId: 'parties', note: 'Delhi Party Night (SDA)', tags: ['#party', '#delhi'], createdAt: baseTs - 10000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-13', date: dayDate(atPct(0.59)), amount: 250, bucketId: 'parties', note: 'Split Uber to Hostel', tags: ['#uber', '#split', '#delhi'], createdAt: baseTs - 9000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-14', date: daysAgo(4), amount: 30, bucketId: 'campus', note: 'Nescafe Sandwich', tags: ['#nescafe', '#sandwich', '#campus'], createdAt: baseTs - 8000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-15', date: daysAgo(3), amount: 250, bucketId: 'sda', note: 'Swiggy Late Dinner', tags: ['#swiggy', '#food'], createdAt: baseTs - 7000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-16', date: daysAgo(2), amount: 15, bucketId: 'commute', note: 'Auto from Gate', tags: ['#auto', '#commute'], createdAt: baseTs - 6000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-17', date: daysAgo(2), amount: 120, bucketId: 'campus', note: 'Night Mess', tags: ['#night-mess', '#campus'], createdAt: baseTs - 5000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-18', date: daysAgo(1), amount: 135, bucketId: 'campus', note: 'Random ₹135', tags: ['#unsorted'], createdAt: baseTs - 4000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: true },
+    { id: 'smp-19', date: daysAgo(1), amount: 70, bucketId: 'campus', note: 'Night Mess', tags: ['#night-mess', '#campus'], createdAt: baseTs - 3000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+    { id: 'smp-20', date: daysAgo(0), amount: 85, bucketId: 'campus', note: 'Quick spend ₹85', tags: ['#unsorted'], createdAt: baseTs - 2000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: true },
+    { id: 'smp-21', date: daysAgo(0), amount: 20, bucketId: 'campus', note: 'Nescafe Coffee', tags: ['#nescafe', '#campus'], createdAt: baseTs - 1000, updatedAt: stamp, source: 'manual', upiRef: null, unsorted: false },
+  ];
+
+  const caps = getBucketCaps(20000, { parentsCoverProtein: true });
+
+  return {
+    version: 3,
+    allowance: 20000,
+    theme: 'auto',
+    activeMonth,
+    isSampleData: true,
+    parentsCoverProtein: true,
+    updatedAt: stamp,
+    deletedIds: [],
+    investingChecklist: emptyInvestingChecklist(),
+    transactions: sortTransactions(rawTxs),
+    ringFence: {
+      [activeMonth]: {
+        protein: false,
+        wishlist: true,
+        buffer: true,
+        credited: {
+          wishlist: caps.wishlist,
+          buffer: caps.buffer,
+        },
+      },
+    },
+    wishlistPool: 1600,
+    wishlistItems: [
+      { id: 'wl-pegasus', name: 'Running Shoes (Pegasus)', target: 6500, allocated: 2800, bought: false, updatedAt: stamp },
+      { id: 'wl-earbuds', name: 'ANC Earbuds', target: 12000, allocated: 1400, bought: false, updatedAt: stamp },
+      { id: 'wl-trip', name: 'Kasol / Goa Trip Fund', target: 8000, allocated: 1800, bought: false, updatedAt: stamp },
+    ],
+    bufferBalance: 4500,
+    bufferTarget: 10000,
+    sipBalance: 2000,
+    sipMonthlyTarget: 1000,
+    yuluWallet: {
+      balance: 340,
+      lastTopUp: yuluTopUpDate,
+      ridesLogged: 8,
+    },
+    subscriptions: [
+      { id: 'sub-spotify', name: 'Spotify Student', amount: 59, billingDay: 5, active: true, lastLoggedMonth: activeMonth, updatedAt: stamp },
+      { id: 'sub-icloud', name: 'iCloud+ 50GB', amount: 75, billingDay: 12, active: true, lastLoggedMonth: activeMonth, updatedAt: stamp },
+      { id: 'sub-youtube', name: 'YouTube Premium', amount: 149, billingDay: 18, active: true, lastLoggedMonth: null, updatedAt: stamp },
+    ],
+    parentAskItems: [
+      { id: 'pa-whey', name: 'Whey Protein 1kg', category: 'Nutrition', estCost: 2200, status: 'to-ask', note: 'Prefer unflavoured / chocolate', updatedAt: stamp },
+      { id: 'pa-pb', name: 'Peanut Butter & Dry Fruits', category: 'Nutrition', estCost: 650, status: 'to-ask', note: 'Monthly hostel stock', updatedAt: stamp },
+      { id: 'pa-wash', name: 'Body Wash & Facewash Bulk', category: 'Essentials', estCost: 750, status: 'requested', note: 'Sent link on WhatsApp', updatedAt: stamp },
+      { id: 'pa-books', name: 'Sem 4 Textbooks & Notebooks', category: 'Academics', estCost: 1100, status: 'to-ask', note: 'Before mid-sems', updatedAt: stamp },
+      { id: 'pa-gear', name: 'Running Shoes / Gym Belt', category: 'Gear', estCost: 3500, status: 'got', note: 'Picked up at home', updatedAt: stamp },
+    ],
+    rolloverHistory: [],
+  };
+}
+
+export function ensureMonth(state, monthKey) {
+  const existing = state.ringFence?.[monthKey];
+  if (
+    existing &&
+    typeof existing.protein === 'boolean' &&
+    typeof existing.wishlist === 'boolean' &&
+    typeof existing.buffer === 'boolean' &&
+    existing.credited &&
+    typeof existing.credited.wishlist === 'number' &&
+    typeof existing.credited.buffer === 'number'
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    ringFence: {
+      ...(state.ringFence || {}),
+      [monthKey]: {
+        protein: Boolean(existing?.protein),
+        wishlist: Boolean(existing?.wishlist),
+        buffer: Boolean(existing?.buffer),
+        credited: {
+          wishlist: Number(existing?.credited?.wishlist) || 0,
+          buffer: Number(existing?.credited?.buffer) || 0,
+        },
+      },
+    },
+  };
+}
+
+export function toggleRingFence(state, monthKey, bucketId) {
+  if (!RING_FENCE_IDS.includes(bucketId)) {
+    return state;
+  }
+  const ensured = ensureMonth(state, monthKey);
+  const current = ensured.ringFence[monthKey];
+  const caps = getBucketCaps(ensured.allowance, {
+    parentsCoverProtein: Boolean(ensured.parentsCoverProtein),
+  });
+  const nextChecked = !current[bucketId];
+
+  const nextMonthRF = {
+    ...current,
+    [bucketId]: nextChecked,
+    credited: { ...current.credited },
+  };
+
+  let wishlistPool = ensured.wishlistPool || 0;
+  let bufferBalance = ensured.bufferBalance || 0;
+
+  if (bucketId === 'wishlist') {
+    if (nextChecked) {
+      const credit = caps.wishlist || 0;
+      wishlistPool += credit;
+      nextMonthRF.credited.wishlist = credit;
+    } else {
+      const prevCredit = current.credited.wishlist || 0;
+      wishlistPool = Math.max(0, wishlistPool - prevCredit);
+      nextMonthRF.credited.wishlist = 0;
+    }
+  } else if (bucketId === 'buffer') {
+    if (nextChecked) {
+      const credit = caps.buffer || 0;
+      bufferBalance += credit;
+      nextMonthRF.credited.buffer = credit;
+    } else {
+      const prevCredit = current.credited.buffer || 0;
+      bufferBalance = Math.max(0, bufferBalance - prevCredit);
+      nextMonthRF.credited.buffer = 0;
+    }
+  }
+
+  return {
+    ...ensured,
+    updatedAt: nowISO(),
+    wishlistPool,
+    bufferBalance,
+    ringFence: {
+      ...ensured.ringFence,
+      [monthKey]: nextMonthRF,
+    },
+  };
+}
+
+export function toggleInvestingStep(state, stepKey) {
+  if (!INVESTING_STEP_KEYS.includes(stepKey)) return state;
+  const cur = state.investingChecklist || emptyInvestingChecklist();
+  return {
+    ...state,
+    updatedAt: nowISO(),
+    investingChecklist: {
+      cushion: Boolean(cur.cushion),
+      learnBasics: Boolean(cur.learnBasics),
+      directSip: Boolean(cur.directSip),
+      [stepKey]: !cur[stepKey],
+    },
+  };
+}
+
+export function addTransaction(state, tx) {
+  const amount = Math.round(Number(tx?.amount) || 0);
+  if (amount <= 0) return state;
+  const bucketId = BUCKET_MAP[tx?.bucketId] ? tx.bucketId : 'campus';
+  const date = typeof tx?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(tx.date) ? tx.date : todayISO();
+  const unsorted = Boolean(tx?.unsorted);
+  const note = String(tx?.note || (unsorted ? `Quick spend ${formatINR(amount)}` : BUCKET_MAP[bucketId].shortName)).trim();
+  const rawTags = normalizeTagsList(tx?.tags);
+  const tags = unsorted && !rawTags.includes('#unsorted') ? ['#unsorted', ...rawTags] : rawTags;
+  const upiRef = typeof tx?.upiRef === 'string' && tx.upiRef.trim() ? tx.upiRef.trim() : null;
+  const source = TX_SOURCES.includes(tx?.source) ? tx.source : 'manual';
+  const stamp = nowISO();
+
+  const entry = {
+    id: tx?.id || makeId('tx'),
+    date,
+    amount,
+    bucketId,
+    note,
+    tags,
+    upiRef,
+    source,
+    unsorted,
+    createdAt: Number(tx?.createdAt) || Date.now(),
+    updatedAt: typeof tx?.updatedAt === 'string' ? tx.updatedAt : stamp,
+  };
+  if (typeof tx?.time === 'string' && tx.time.trim()) {
+    entry.time = tx.time.trim();
+  }
+
+  return {
+    ...state,
+    updatedAt: stamp,
+    transactions: sortTransactions([entry, ...(state.transactions || [])]),
+  };
+}
+
+export function updateTransaction(state, id, patch) {
+  const txs = state.transactions || [];
+  let changed = false;
+  const stamp = nowISO();
+  const next = txs.map((tx) => {
+    if (tx.id !== id) return tx;
+    changed = true;
+    const amount = patch.amount !== undefined ? Math.round(Number(patch.amount) || 0) : tx.amount;
+    const bucketId = patch.bucketId && BUCKET_MAP[patch.bucketId] ? patch.bucketId : tx.bucketId;
+    const date = typeof patch.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.date) ? patch.date : tx.date;
+    const note = patch.note !== undefined ? String(patch.note).trim() || BUCKET_MAP[bucketId].shortName : tx.note;
+    const tags = patch.tags !== undefined ? normalizeTagsList(patch.tags) : tx.tags;
+    const unsorted = patch.unsorted !== undefined ? Boolean(patch.unsorted) : Boolean(tx.unsorted);
+    const upiRef =
+      patch.upiRef !== undefined
+        ? typeof patch.upiRef === 'string' && patch.upiRef.trim()
+          ? patch.upiRef.trim()
+          : null
+        : tx.upiRef ?? null;
+    const source =
+      patch.source !== undefined && TX_SOURCES.includes(patch.source)
+        ? patch.source
+        : tx.source || 'manual';
+    return {
+      ...tx,
+      amount: amount > 0 ? amount : tx.amount,
+      bucketId,
+      date,
+      note,
+      tags,
+      unsorted,
+      upiRef,
+      source,
+      updatedAt: stamp,
+    };
+  });
+
+  if (!changed) return state;
+  return {
+    ...state,
+    updatedAt: stamp,
+    transactions: sortTransactions(next),
+  };
+}
+
+export function sortTransaction(state, id, { bucketId, note, tags } = {}) {
+  const txs = state.transactions || [];
+  const target = txs.find((tx) => tx.id === id);
+  if (!target) return state;
+
+  const resolvedBucket = bucketId && BUCKET_MAP[bucketId] ? bucketId : target.bucketId;
+  const baseTags = tags !== undefined ? normalizeTagsList(tags) : normalizeTagsList(target.tags);
+  const cleanedTags = baseTags.filter((t) => t !== '#unsorted');
+  const resolvedNote =
+    note !== undefined && String(note).trim()
+      ? String(note).trim()
+      : target.note && !/^random\b|^quick spend\b/i.test(target.note)
+        ? target.note
+        : BUCKET_MAP[resolvedBucket].shortName;
+
+  return updateTransaction(state, id, {
+    bucketId: resolvedBucket,
+    note: resolvedNote,
+    tags: cleanedTags,
+    unsorted: false,
+  });
+}
+
+export function deleteTransaction(state, id) {
+  const txs = state.transactions || [];
+  const next = txs.filter((tx) => tx.id !== id);
+  if (next.length === txs.length) return state;
+  const stamp = nowISO();
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    transactions: next,
+  };
+}
+
+// --- Yulu Wallet helpers (zero double-counting) ---
+
+export function topUpYuluWallet(state, amount, date = todayISO(), extra = {}) {
+  const amt = Math.round(Number(amount) || 0);
+  if (amt <= 0) return state;
+  const txDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayISO();
+  const prevWallet = state.yuluWallet || { balance: 0, lastTopUp: null, ridesLogged: 0 };
+
+  const withTx = addTransaction(state, {
+    date: txDate,
+    amount: amt,
+    bucketId: 'commute',
+    note: extra.note || 'Yulu Wallet Top-Up',
+    tags: Array.isArray(extra.tags) && extra.tags.length ? extra.tags : ['#yulu', '#commute'],
+    upiRef: extra.upiRef ?? null,
+    source: extra.source || 'manual',
+  });
+
+  return {
+    ...withTx,
+    yuluWallet: {
+      balance: Math.max(0, Math.round((prevWallet.balance || 0) + amt)),
+      lastTopUp: txDate,
+      ridesLogged: Math.max(0, Math.round(prevWallet.ridesLogged || 0)),
+    },
+  };
+}
+
+export function logYuluRide(state, fare = 20) {
+  const amt = Math.max(0, Math.round(Number(fare) || 0));
+  const prevWallet = state.yuluWallet || { balance: 0, lastTopUp: null, ridesLogged: 0 };
+  return {
+    ...state,
+    updatedAt: nowISO(),
+    yuluWallet: {
+      balance: Math.max(0, Math.round((prevWallet.balance || 0) - amt)),
+      lastTopUp: prevWallet.lastTopUp || null,
+      ridesLogged: Math.max(0, Math.round((prevWallet.ridesLogged || 0) + 1)),
+    },
+  };
+}
+
+// --- Subscriptions helpers ---
+
+export function addSubscription(state, sub) {
+  const name = String(sub?.name || '').trim();
+  const amount = Math.round(Number(sub?.amount) || 0);
+  if (!name || amount <= 0) return state;
+  const billingDay = Math.max(1, Math.min(31, Math.round(Number(sub?.billingDay) || 1)));
+  const stamp = nowISO();
+  const entry = {
+    id: sub?.id || makeId('sub'),
+    name,
+    amount,
+    billingDay,
+    active: sub?.active !== undefined ? Boolean(sub.active) : true,
+    lastLoggedMonth: typeof sub?.lastLoggedMonth === 'string' ? sub.lastLoggedMonth : null,
+    updatedAt: stamp,
+  };
+  return {
+    ...state,
+    updatedAt: stamp,
+    subscriptions: [...(state.subscriptions || []), entry],
+  };
+}
+
+export function deleteSubscription(state, id) {
+  const subs = state.subscriptions || [];
+  const next = subs.filter((s) => s.id !== id);
+  if (next.length === subs.length) return state;
+  const stamp = nowISO();
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    subscriptions: next,
+  };
+}
+
+export function logSubscriptionExpense(state, subId, date = todayISO()) {
+  const subs = state.subscriptions || [];
+  const target = subs.find((s) => s.id === subId);
+  if (!target) return state;
+  const txDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayISO();
+  const mk = monthKeyFromDate(txDate);
+  const stamp = nowISO();
+
+  const withTx = addTransaction(state, {
+    date: txDate,
+    amount: target.amount,
+    bucketId: 'subscriptions',
+    note: target.name,
+    tags: ['#subscription'],
+    source: 'manual',
+  });
+
+  return {
+    ...withTx,
+    updatedAt: stamp,
+    subscriptions: subs.map((s) => (s.id === subId ? { ...s, lastLoggedMonth: mk, updatedAt: stamp } : s)),
+  };
+}
+
+// --- Ask Parents Separately helpers ---
+
+export function addParentAskItem(state, item) {
+  const name = String(item?.name || '').trim();
+  if (!name) return state;
+  const category = PARENT_CATEGORIES.includes(item?.category) ? item.category : 'Essentials';
+  const estCost = Math.max(0, Math.round(Number(item?.estCost) || 0));
+  const status = PARENT_STATUS_ORDER.includes(item?.status) ? item.status : 'to-ask';
+  const note = String(item?.note || '').trim();
+  const stamp = nowISO();
+  const entry = {
+    id: item?.id || makeId('pa'),
+    name,
+    category,
+    estCost,
+    status,
+    note,
+    updatedAt: stamp,
+  };
+  return {
+    ...state,
+    updatedAt: stamp,
+    parentAskItems: [...(state.parentAskItems || []), entry],
+  };
+}
+
+export function cycleParentAskStatus(state, id) {
+  const items = state.parentAskItems || [];
+  let changed = false;
+  const stamp = nowISO();
+  const next = items.map((item) => {
+    if (item.id !== id) return item;
+    changed = true;
+    const idx = PARENT_STATUS_ORDER.indexOf(item.status);
+    const nextStatus = PARENT_STATUS_ORDER[(idx + 1) % PARENT_STATUS_ORDER.length];
+    return { ...item, status: nextStatus, updatedAt: stamp };
+  });
+  if (!changed) return state;
+  return { ...state, updatedAt: stamp, parentAskItems: next };
+}
+
+export function deleteParentAskItem(state, id) {
+  const items = state.parentAskItems || [];
+  const next = items.filter((item) => item.id !== id);
+  if (next.length === items.length) return state;
+  const stamp = nowISO();
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    parentAskItems: next,
+  };
+}
+
+export function formatParentsWhatsAppList(items) {
+  const toAsk = (Array.isArray(items) ? items : []).filter((it) => it && it.status === 'to-ask');
+  if (toAsk.length === 0) {
+    return 'Nothing pending to ask for right now.';
+  }
+  const lines = ['Hi! Here are a few hostel essentials to order/send when convenient:'];
+  let total = 0;
+  for (const it of toAsk) {
+    const cost = Math.max(0, Math.round(Number(it.estCost) || 0));
+    total += cost;
+    const notePart = it.note ? ` — ${it.note}` : '';
+    lines.push(`• ${it.name} (${it.category}, ~${formatINR(cost)})${notePart}`);
+  }
+  lines.push('');
+  lines.push(`Total approx: ${formatINR(total)}`);
+  return lines.join('\n');
+}
+
+export function computeMonthMetrics(state, monthKey = state.activeMonth, refDate = new Date()) {
+  const allowance = Math.round(Number(state.allowance) || 0);
+  const parentsCoverProtein = Boolean(state.parentsCoverProtein);
+  const caps = getBucketCaps(allowance, { parentsCoverProtein });
+  const totalCap = BUCKETS.reduce((s, b) => s + (caps[b.id] || 0), 0);
+  const monthTxs = sortTransactions(
+    (state.transactions || []).filter((tx) => monthKeyFromDate(tx.date) === monthKey)
+  );
+
+  const spentByBucket = Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
+  const countByBucket = Object.fromEntries(BUCKETS.map((b) => [b.id, 0]));
+  let totalSpent = 0;
+
+  for (const tx of monthTxs) {
+    const amt = Number(tx.amount) || 0;
+    if (spentByBucket[tx.bucketId] !== undefined) {
+      spentByBucket[tx.bucketId] += amt;
+      countByBucket[tx.bucketId] += 1;
+    }
+    totalSpent += amt;
+  }
+
+  const bucketStats = BUCKETS.map((b) => {
+    const cap = caps[b.id] || 0;
+    const spent = spentByBucket[b.id] || 0;
+    const remaining = cap - spent;
+    const pct = cap > 0 ? (spent / cap) * 100 : spent > 0 ? 100 : 0;
+    return {
+      id: b.id,
+      name: b.name,
+      shortName: b.shortName,
+      group: b.group,
+      icon: b.icon,
+      cap,
+      spent,
+      remaining,
+      pct,
+      over: spent > cap,
+      count: countByBucket[b.id] || 0,
+    };
+  });
+
+  const ringFenceState = state.ringFence?.[monthKey] || emptyMonthRingFence();
+  const ringFenceTotal = getRingFenceTotal(caps);
+  const ringFenceCheckedCount = RING_FENCE_IDS.filter((id) => Boolean(ringFenceState[id])).length;
+
+  // Daily Routines (strictly CAMPUS_IDS, excluding Party Pot!)
+  const dailyRoutineCap = CAMPUS_IDS.reduce((s, id) => s + (caps[id] || 0), 0);
+  const dailyRoutineSpent = CAMPUS_IDS.reduce((s, id) => s + (spentByBucket[id] || 0), 0);
+  const dailyRoutineRemaining = dailyRoutineCap - dailyRoutineSpent;
+
+  // Total Discretionary (parties + CAMPUS_IDS) for month-end rollover
+  const discretionaryCap = DISCRETIONARY_IDS.reduce((s, id) => s + (caps[id] || 0), 0);
+  const discretionarySpent = DISCRETIONARY_IDS.reduce((s, id) => s + (spentByBucket[id] || 0), 0);
+  const discretionaryRemaining = discretionaryCap - discretionarySpent;
+
+  const rolloverBreakdown = {};
+  let rolloverEligible = 0;
+  for (const id of DISCRETIONARY_IDS) {
+    const unspent = Math.max(0, (caps[id] || 0) - (spentByBucket[id] || 0));
+    rolloverBreakdown[id] = unspent;
+    rolloverEligible += unspent;
+  }
+
+  const ref = toLocalDate(refDate);
+  const refISO = toLocalISO(ref);
+  const refMonth = refISO.slice(0, 7);
+  const daysInMonth = daysInMonthOf(monthKey);
+
+  let daysRemaining;
+  let elapsedDays;
+  let weekAnchor;
+  if (monthKey === refMonth) {
+    const todayDay = ref.getDate();
+    elapsedDays = todayDay;
+    daysRemaining = Math.max(1, daysInMonth - todayDay + 1);
+    weekAnchor = ref;
+  } else if (monthKey < refMonth) {
+    elapsedDays = daysInMonth;
+    daysRemaining = 0;
+    const [y, m] = monthKey.split('-').map(Number);
+    weekAnchor = new Date(y, m - 1, daysInMonth);
+  } else {
+    elapsedDays = 0;
+    daysRemaining = daysInMonth;
+    const [y, m] = monthKey.split('-').map(Number);
+    weekAnchor = new Date(y, m - 1, 1);
+  }
+
+  // Strictly Daily Routines ÷ days left (Party Routine never inflates weekday safe-to-spend)
+  const safeToSpendToday =
+    monthKey < refMonth
+      ? 0
+      : Math.max(0, Math.round(dailyRoutineRemaining / Math.max(1, daysRemaining)));
+
+  const perDayFor = (rem) =>
+    monthKey < refMonth ? 0 : Math.max(0, Math.round(rem / Math.max(1, daysRemaining)));
+
+  const otherCap = DAILY_OTHER_IDS.reduce((s, id) => s + (caps[id] || 0), 0);
+  const otherSpent = DAILY_OTHER_IDS.reduce((s, id) => s + (spentByBucket[id] || 0), 0);
+  const otherRem = otherCap - otherSpent;
+  const campusRem = (caps.campus || 0) - (spentByBucket.campus || 0);
+  const sdaRem = (caps.sda || 0) - (spentByBucket.sda || 0);
+  const partyCap = caps.parties || 0;
+  const partySpent = spentByBucket.parties || 0;
+  const partyRemaining = partyCap - partySpent;
+
+  const routineSummary = {
+    campusMess: {
+      label: 'Campus & Mess',
+      bucketIds: ['campus'],
+      cap: caps.campus || 0,
+      spent: spentByBucket.campus || 0,
+      remaining: campusRem,
+      perDay: perDayFor(campusRem),
+    },
+    sdaFood: {
+      label: 'SDA & Delivery',
+      bucketIds: ['sda'],
+      cap: caps.sda || 0,
+      spent: spentByBucket.sda || 0,
+      remaining: sdaRem,
+      perDay: perDayFor(sdaRem),
+    },
+    partyRoutine: {
+      label: 'Party Routine',
+      bucketIds: ['parties'],
+      cap: partyCap,
+      spent: partySpent,
+      remaining: partyRemaining,
+      nightsLeft: Math.max(0, Math.floor(partyRemaining / 1500)),
+    },
+    dailyOther: {
+      label: 'Auto, Essentials & Subs',
+      bucketIds: [...DAILY_OTHER_IDS],
+      cap: otherCap,
+      spent: otherSpent,
+      remaining: otherRem,
+      perDay: perDayFor(otherRem),
+    },
+  };
+
+  let projectedMonthEndSurplus;
+  if (monthKey < refMonth) {
+    projectedMonthEndSurplus = Math.round(discretionaryRemaining);
+  } else if (monthKey > refMonth || elapsedDays === 0) {
+    projectedMonthEndSurplus = Math.round(discretionaryCap);
+  } else {
+    const dailyRunRate = discretionarySpent / Math.max(1, elapsedDays);
+    projectedMonthEndSurplus = Math.round(discretionaryCap - dailyRunRate * daysInMonth);
+  }
+
+  const savedWishlist = ringFenceState.wishlist ? ringFenceState.credited?.wishlist || caps.wishlist || 0 : 0;
+  const savedBuffer = ringFenceState.buffer ? ringFenceState.credited?.buffer || caps.buffer || 0 : 0;
+  const projectedSavings = savedWishlist + savedBuffer + Math.max(0, projectedMonthEndSurplus);
+  const savingsRate = allowance > 0 ? Math.min(100, Math.max(0, Math.round((projectedSavings / allowance) * 100))) : 0;
+
+  // Weekly campus safe-spend pace
+  const weekBounds = getWeekBounds(weekAnchor);
+  const weekDaySet = new Set(weekBounds.days);
+  const campusIdSet = new Set(CAMPUS_IDS);
+  const discretionaryIdSet = new Set(DISCRETIONARY_IDS);
+  const weeklyTarget = getWeeklyCampusTarget(allowance, caps);
+
+  let weeklyCampusSpent = 0;
+  const dailyTotals = Object.fromEntries(weekBounds.days.map((d) => [d, { spent: 0, discretionarySpent: 0 }]));
+
+  for (const tx of state.transactions || []) {
+    const amt = Number(tx.amount) || 0;
+    if (weekDaySet.has(tx.date)) {
+      if (campusIdSet.has(tx.bucketId)) {
+        weeklyCampusSpent += amt;
+      }
+      dailyTotals[tx.date].spent += amt;
+      if (discretionaryIdSet.has(tx.bucketId)) {
+        dailyTotals[tx.date].discretionarySpent += amt;
+      }
+    }
+  }
+
+  const weeklyRemaining = weeklyTarget - weeklyCampusSpent;
+  const weeklyPct = weeklyTarget > 0 ? (weeklyCampusSpent / weeklyTarget) * 100 : weeklyCampusSpent > 0 ? 100 : 0;
+  const weeklyStatus = weeklyPct > 100 ? 'over' : weeklyPct > 80 ? 'watch' : 'on-pace';
+
+  const weeklyCampus = {
+    target: weeklyTarget,
+    spent: weeklyCampusSpent,
+    remaining: weeklyRemaining,
+    pct: weeklyPct,
+    over: weeklyCampusSpent > weeklyTarget,
+    status: weeklyStatus,
+    start: weekBounds.start,
+    end: weekBounds.end,
+    days: weekBounds.days,
+  };
+
+  // Party pot
+  const partyPot = {
+    cap: partyCap,
+    spent: partySpent,
+    remaining: partyRemaining,
+    pct: partyCap > 0 ? (partySpent / partyCap) * 100 : partySpent > 0 ? 100 : 0,
+    over: partySpent > partyCap,
+    nightsLeft: Math.max(0, Math.floor(partyRemaining / 1500)),
+    nightCost: 1500,
+  };
+
+  // Daily bars (Mon-Sun)
+  const dailyBars = weekBounds.days.map((date, idx) => ({
+    date,
+    label: DAY_LABELS_SHORT[idx],
+    letter: DAY_LETTERS[idx],
+    dayNum: Number(date.slice(8, 10)),
+    spent: dailyTotals[date].spent,
+    discretionarySpent: dailyTotals[date].discretionarySpent,
+    isToday: date === refISO,
+    isFuture: date > refISO,
+  }));
+
+  // Weekly bars (W1-W4) for active month
+  const weekRanges = [
+    { label: 'W1', start: 1, end: 7, range: '1–7' },
+    { label: 'W2', start: 8, end: 14, range: '8–14' },
+    { label: 'W3', start: 15, end: 21, range: '15–21' },
+    { label: 'W4', start: 22, end: daysInMonth, range: `22–${daysInMonth}` },
+  ];
+  const weeklyBars = weekRanges.map((wr) => {
+    let spent = 0;
+    let campusSpent = 0;
+    for (const tx of monthTxs) {
+      const dom = Number(tx.date.slice(8, 10));
+      if (dom >= wr.start && dom <= wr.end) {
+        const amt = Number(tx.amount) || 0;
+        spent += amt;
+        if (campusIdSet.has(tx.bucketId)) campusSpent += amt;
+      }
+    }
+    const pct = weeklyTarget > 0 ? (campusSpent / weeklyTarget) * 100 : campusSpent > 0 ? 100 : 0;
+    return {
+      label: wr.label,
+      range: wr.range,
+      spent,
+      campusSpent,
+      target: weeklyTarget,
+      pct,
+      over: campusSpent > weeklyTarget,
+    };
+  });
+
+  // Tag leak breakdown
+  const tagMap = new Map();
+  for (const tx of monthTxs) {
+    const amt = Number(tx.amount) || 0;
+    for (const rawTag of tx.tags || []) {
+      const tag = normalizeTag(rawTag);
+      if (!tag) continue;
+      const cur = tagMap.get(tag) || { tag, spent: 0, count: 0 };
+      cur.spent += amt;
+      cur.count += 1;
+      tagMap.set(tag, cur);
+    }
+  }
+  const tagBreakdown = Array.from(tagMap.values())
+    .sort((a, b) => b.spent - a.spent || b.count - a.count || a.tag.localeCompare(b.tag))
+    .map((entry) => ({
+      ...entry,
+      pct: totalSpent > 0 ? Math.round((entry.spent / totalSpent) * 100) : 0,
+    }));
+
+  const unsortedTxs = monthTxs.filter((tx) => Boolean(tx.unsorted));
+  const todayTxs = sortTransactions((state.transactions || []).filter((tx) => tx.date === refISO));
+
+  const yuluBalance = Math.max(0, Math.round(Number(state.yuluWallet?.balance) || 0));
+  const subscriptionsMonthlyTotal = (state.subscriptions || [])
+    .filter((s) => s && s.active !== false)
+    .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+  const parentAskSavingsTotal = (state.parentAskItems || []).reduce(
+    (sum, it) => sum + Math.max(0, Number(it?.estCost) || 0),
+    0
+  );
+
+  return {
+    allowance,
+    caps,
+    monthTxs,
+    bucketStats,
+    totalSpent,
+    totalCap,
+    totalRemaining: totalCap - totalSpent,
+    ringFenceTotal,
+    ringFenceCheckedCount,
+    ringFenceState,
+    weeklyCampus,
+    partyPot,
+    dailyBars,
+    weeklyBars,
+    tagBreakdown,
+    safeToSpendToday,
+    dailyRoutineCap,
+    dailyRoutineSpent,
+    dailyRoutineRemaining,
+    routineSummary,
+    unsortedTxs,
+    todayTxs,
+    discretionaryCap,
+    discretionarySpent,
+    discretionaryRemaining,
+    projectedMonthEndSurplus,
+    savingsRate,
+    rolloverEligible,
+    rolloverBreakdown,
+    dailySafeGuide: Math.round(dailyRoutineCap / Math.max(1, daysInMonth)),
+    daysInMonth,
+    daysRemaining,
+    parentsCoverProtein,
+    yuluBalance,
+    subscriptionsMonthlyTotal,
+    parentAskSavingsTotal,
+  };
+}
+
+export function performMonthEndRollover(state, monthKey = state.activeMonth, rolloverDate = new Date()) {
+  const metrics = computeMonthMetrics(state, monthKey, rolloverDate);
+  const rolloverAmount = metrics.rolloverEligible;
+  const breakdown = { ...metrics.rolloverBreakdown };
+  const date = todayISO(rolloverDate);
+  const nextKey = nextMonthKey(monthKey);
+  const stamp = nowISO();
+
+  const historyEntry = {
+    month: monthKey,
+    amount: rolloverAmount,
+    breakdown,
+    date,
+    updatedAt: stamp,
+  };
+
+  const nextState = {
+    ...state,
+    updatedAt: stamp,
+    activeMonth: nextKey,
+    wishlistPool: (state.wishlistPool || 0) + rolloverAmount,
+    rolloverHistory: [historyEntry, ...(state.rolloverHistory || [])],
+    ringFence: {
+      ...(state.ringFence || {}),
+      [nextKey]: emptyMonthRingFence(),
+    },
+  };
+
+  return {
+    state: nextState,
+    rolloverAmount,
+    breakdown,
+  };
+}
+
+function mergeArrayByKey(localArr, remoteArr, keyField, deletedMap) {
+  const map = new Map();
+  const upsert = (item, isRemote) => {
+    if (!item || typeof item !== 'object') return;
+    const key = item[keyField];
+    if (!key) return;
+    const deletedAt = deletedMap ? deletedMap.get(key)?.deletedAt : null;
+    if (deletedAt && tsOf(deletedAt) > tsOf(item.updatedAt)) return;
+
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+      return;
+    }
+    const prevTs = tsOf(prev.updatedAt);
+    const curTs = tsOf(item.updatedAt);
+    if (curTs > prevTs) {
+      map.set(key, item);
+    } else if (curTs === prevTs && isRemote && !item.updatedAt && !prev.updatedAt) {
+      map.set(key, item);
+    }
+  };
+
+  for (const item of Array.isArray(localArr) ? localArr : []) upsert(item, false);
+  for (const item of Array.isArray(remoteArr) ? remoteArr : []) upsert(item, true);
+  return Array.from(map.values());
+}
+
+export function mergeStates(localState, remoteState) {
+  const local = localState ? validateAndNormalizeState(localState) : createEmptyState();
+  const remote = remoteState ? validateAndNormalizeState(remoteState) : createEmptyState();
+
+  // Merge deletedIds tombstones (keep latest deletedAt, cap 300)
+  const deletedIds = capDeletedIds([...(local.deletedIds || []), ...(remote.deletedIds || [])]);
+  const deletedMap = new Map(deletedIds.map((d) => [d.id, d]));
+
+  // Union transactions by id with tombstone + newer updatedAt win
+  const txMap = new Map();
+  const applyTx = (tx) => {
+    if (!tx || !tx.id) return;
+    const del = deletedMap.get(tx.id);
+    if (del && tsOf(del.deletedAt) > tsOf(tx.updatedAt)) return;
+    const existing = txMap.get(tx.id);
+    if (!existing || tsOf(tx.updatedAt) > tsOf(existing.updatedAt)) {
+      txMap.set(tx.id, tx);
+    }
+  };
+  for (const tx of local.transactions || []) applyTx(tx);
+  for (const tx of remote.transactions || []) applyTx(tx);
+  const transactions = sortTransactions(Array.from(txMap.values()));
+
+  const wishlistItems = mergeArrayByKey(local.wishlistItems, remote.wishlistItems, 'id', deletedMap);
+  const subscriptions = mergeArrayByKey(local.subscriptions, remote.subscriptions, 'id', deletedMap);
+  const parentAskItems = mergeArrayByKey(local.parentAskItems, remote.parentAskItems, 'id', deletedMap);
+  const rolloverHistory = mergeArrayByKey(local.rolloverHistory, remote.rolloverHistory, 'month', null);
+
+  // Scalar settings prefer newer top-level updatedAt
+  const primary = tsOf(remote.updatedAt) > tsOf(local.updatedAt) ? remote : local;
+
+  return {
+    version: 3,
+    allowance: primary.allowance,
+    theme: primary.theme,
+    activeMonth: primary.activeMonth,
+    isSampleData: Boolean(local.isSampleData && remote.isSampleData),
+    parentsCoverProtein: Boolean(primary.parentsCoverProtein),
+    updatedAt: nowISO(),
+    deletedIds,
+    investingChecklist: { ...(primary.investingChecklist || emptyInvestingChecklist()) },
+    transactions,
+    ringFence: JSON.parse(JSON.stringify(primary.ringFence || {})),
+    wishlistPool: primary.wishlistPool,
+    wishlistItems,
+    bufferBalance: primary.bufferBalance,
+    bufferTarget: primary.bufferTarget,
+    sipBalance: primary.sipBalance,
+    sipMonthlyTarget: primary.sipMonthlyTarget,
+    yuluWallet: { ...(primary.yuluWallet || { balance: 0, lastTopUp: null, ridesLogged: 0 }) },
+    subscriptions,
+    parentAskItems,
+    rolloverHistory,
+  };
+}
+
+export function validateAndNormalizeState(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid backup file: expected a JSON object.');
+  }
+
+  let allowance = 20000;
+  if (parsed.allowance !== undefined) {
+    const n = Number(parsed.allowance);
+    if (!Number.isFinite(n) || n <= 0) {
+      throw new Error('Invalid backup file: "allowance" must be a positive number.');
+    }
+    allowance = Math.round(n);
+  }
+
+  const theme = ['auto', 'light', 'dark'].includes(parsed.theme) ? parsed.theme : 'auto';
+  const activeMonth =
+    typeof parsed.activeMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(parsed.activeMonth)
+      ? parsed.activeMonth
+      : todayISO().slice(0, 7);
+
+  if (parsed.transactions !== undefined && !Array.isArray(parsed.transactions)) {
+    throw new Error('Invalid backup file: "transactions" must be an array.');
+  }
+
+  const fallbackStamp = typeof parsed.updatedAt === 'string' && tsOf(parsed.updatedAt) > 0 ? parsed.updatedAt : nowISO();
+
+  const transactions = (parsed.transactions || []).map((tx, idx) => {
+    if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
+      throw new Error(`Invalid backup file: transaction at index ${idx} is not an object.`);
+    }
+    const amount = Math.round(Number(tx.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error(`Invalid backup file: transaction at index ${idx} has invalid amount.`);
+    }
+    const bucketId = tx.bucketId;
+    if (!BUCKET_MAP[bucketId]) {
+      throw new Error(`Invalid backup file: transaction at index ${idx} has unknown bucket "${bucketId}".`);
+    }
+    const date = typeof tx.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(tx.date) ? tx.date : `${activeMonth}-01`;
+    const upiRef = typeof tx.upiRef === 'string' && tx.upiRef.trim() ? tx.upiRef.trim() : null;
+    const source = TX_SOURCES.includes(tx.source) ? tx.source : 'manual';
+    const createdAt = Number.isFinite(Number(tx.createdAt)) ? Number(tx.createdAt) : Date.now() - idx;
+    const txUpdatedAt =
+      typeof tx.updatedAt === 'string' && tsOf(tx.updatedAt) > 0
+        ? tx.updatedAt
+        : new Date(createdAt).toISOString();
+    const out = {
+      id: typeof tx.id === 'string' && tx.id.trim() ? tx.id.trim() : makeId('imp'),
+      date,
+      amount,
+      bucketId,
+      note: typeof tx.note === 'string' && tx.note.trim() ? tx.note.trim() : BUCKET_MAP[bucketId].shortName,
+      tags: normalizeTagsList(tx.tags),
+      upiRef,
+      source,
+      unsorted: Boolean(tx.unsorted),
+      createdAt,
+      updatedAt: txUpdatedAt,
+    };
+    if (typeof tx.time === 'string' && tx.time.trim()) {
+      out.time = tx.time.trim();
+    }
+    return out;
+  });
+
+  const ringFence = {};
+  if (parsed.ringFence && typeof parsed.ringFence === 'object' && !Array.isArray(parsed.ringFence)) {
+    for (const [mk, val] of Object.entries(parsed.ringFence)) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mk) || !val || typeof val !== 'object') continue;
+      ringFence[mk] = {
+        protein: Boolean(val.protein),
+        wishlist: Boolean(val.wishlist),
+        buffer: Boolean(val.buffer),
+        credited: {
+          wishlist: Math.max(0, Math.round(Number(val.credited?.wishlist) || 0)),
+          buffer: Math.max(0, Math.round(Number(val.credited?.buffer) || 0)),
+        },
+      };
+    }
+  }
+
+  const wishlistItems = Array.isArray(parsed.wishlistItems)
+    ? parsed.wishlistItems
+        .filter((it) => it && typeof it === 'object' && typeof it.name === 'string' && it.name.trim())
+        .map((it) => ({
+          id: typeof it.id === 'string' && it.id.trim() ? it.id.trim() : makeId('wl'),
+          name: it.name.trim(),
+          target: Math.max(0, Math.round(Number(it.target) || 0)),
+          allocated: Math.max(0, Math.round(Number(it.allocated) || 0)),
+          bought: Boolean(it.bought),
+          updatedAt: typeof it.updatedAt === 'string' && tsOf(it.updatedAt) > 0 ? it.updatedAt : fallbackStamp,
+        }))
+    : [];
+
+  const yuluRaw = parsed.yuluWallet && typeof parsed.yuluWallet === 'object' ? parsed.yuluWallet : {};
+  const yuluWallet = {
+    balance: Math.max(0, Math.round(Number(yuluRaw.balance) || 0)),
+    lastTopUp:
+      typeof yuluRaw.lastTopUp === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(yuluRaw.lastTopUp)
+        ? yuluRaw.lastTopUp
+        : null,
+    ridesLogged: Math.max(0, Math.round(Number(yuluRaw.ridesLogged) || 0)),
+  };
+
+  const subscriptions = Array.isArray(parsed.subscriptions)
+    ? parsed.subscriptions
+        .filter((s) => s && typeof s === 'object' && typeof s.name === 'string' && s.name.trim())
+        .map((s) => ({
+          id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : makeId('sub'),
+          name: s.name.trim(),
+          amount: Math.max(0, Math.round(Number(s.amount) || 0)),
+          billingDay: Math.max(1, Math.min(31, Math.round(Number(s.billingDay) || 1))),
+          active: s.active !== undefined ? Boolean(s.active) : true,
+          lastLoggedMonth:
+            typeof s.lastLoggedMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s.lastLoggedMonth)
+              ? s.lastLoggedMonth
+              : null,
+          updatedAt: typeof s.updatedAt === 'string' && tsOf(s.updatedAt) > 0 ? s.updatedAt : fallbackStamp,
+        }))
+    : [];
+
+  const parentAskItems = Array.isArray(parsed.parentAskItems)
+    ? parsed.parentAskItems
+        .filter((it) => it && typeof it === 'object' && typeof it.name === 'string' && it.name.trim())
+        .map((it) => ({
+          id: typeof it.id === 'string' && it.id.trim() ? it.id.trim() : makeId('pa'),
+          name: it.name.trim(),
+          category: PARENT_CATEGORIES.includes(it.category) ? it.category : 'Essentials',
+          estCost: Math.max(0, Math.round(Number(it.estCost) || 0)),
+          status: PARENT_STATUS_ORDER.includes(it.status) ? it.status : 'to-ask',
+          note: typeof it.note === 'string' ? it.note.trim() : '',
+          updatedAt: typeof it.updatedAt === 'string' && tsOf(it.updatedAt) > 0 ? it.updatedAt : fallbackStamp,
+        }))
+    : [];
+
+  const rolloverHistory = Array.isArray(parsed.rolloverHistory)
+    ? parsed.rolloverHistory
+        .filter((r) => r && typeof r === 'object' && typeof r.month === 'string')
+        .map((r) => ({
+          month: r.month,
+          amount: Math.max(0, Math.round(Number(r.amount) || 0)),
+          breakdown: r.breakdown && typeof r.breakdown === 'object' ? { ...r.breakdown } : {},
+          date: typeof r.date === 'string' ? r.date : todayISO(),
+          updatedAt: typeof r.updatedAt === 'string' && tsOf(r.updatedAt) > 0 ? r.updatedAt : fallbackStamp,
+        }))
+    : [];
+
+  const invRaw = parsed.investingChecklist && typeof parsed.investingChecklist === 'object' ? parsed.investingChecklist : {};
+  const investingChecklist = {
+    cushion: Boolean(invRaw.cushion),
+    learnBasics: Boolean(invRaw.learnBasics),
+    directSip: Boolean(invRaw.directSip),
+  };
+
+  return {
+    version: 3,
+    allowance,
+    theme,
+    activeMonth,
+    isSampleData: Boolean(parsed.isSampleData),
+    parentsCoverProtein: Boolean(parsed.parentsCoverProtein),
+    updatedAt: fallbackStamp,
+    deletedIds: capDeletedIds(parsed.deletedIds),
+    investingChecklist,
+    transactions: sortTransactions(transactions),
+    ringFence,
+    wishlistPool: Math.max(0, Math.round(Number(parsed.wishlistPool) || 0)),
+    wishlistItems,
+    bufferBalance: Math.max(0, Math.round(Number(parsed.bufferBalance) || 0)),
+    bufferTarget: Math.max(0, Math.round(Number(parsed.bufferTarget) || 10000)),
+    sipBalance: Math.max(0, Math.round(Number(parsed.sipBalance) || 0)),
+    sipMonthlyTarget: Math.max(0, Math.round(Number(parsed.sipMonthlyTarget) || 1000)),
+    yuluWallet,
+    subscriptions,
+    parentAskItems,
+    rolloverHistory,
+  };
+}

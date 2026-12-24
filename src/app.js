@@ -1,0 +1,2909 @@
+/**
+ * Money OS — IITD Edition (v3)
+ * Offline-first iPhone PWA UI controller (zero external dependencies).
+ * Features: Routine-level Safe-to-Spend hero, on-screen Quick-Log Keypad with
+ * stackable brackets + slider + custom tags/Unsorted dump, Today Mini-Log,
+ * Nightly Triage Queue, Insights Color Legend, Investing Starter Roadmap,
+ * Yulu Wallet, Ask Parents, Subscriptions, SBI/ICICI UPI Sync, and
+ * ₹0 Private GitHub Gist CRDT-lite Multi-Device Cloud Sync.
+ */
+
+import {
+  BUCKETS,
+  BUCKET_MAP,
+  KEYPAD_SECTIONS,
+  QUICK_PRESETS,
+  SMART_TAGS,
+  RING_FENCE_IDS,
+  DISCRETIONARY_IDS,
+  getBucketCaps,
+  getRingFenceTotal,
+  formatINR,
+  todayISO,
+  nextMonthKey,
+  prevMonthKey,
+  formatMonthLabel,
+  normalizeTag,
+  createEmptyState,
+  createSampleState,
+  ensureMonth,
+  toggleRingFence,
+  addTransaction,
+  updateTransaction,
+  deleteTransaction,
+  sortTransaction,
+  toggleInvestingStep,
+  topUpYuluWallet,
+  logYuluRide,
+  addSubscription,
+  deleteSubscription,
+  logSubscriptionExpense,
+  addParentAskItem,
+  cycleParentAskStatus,
+  deleteParentAskItem,
+  formatParentsWhatsAppList,
+  computeMonthMetrics,
+  performMonthEndRollover,
+} from './model.js';
+
+import {
+  SAMPLE_UPI_SMS,
+  parseBankSMSText,
+  parseStatementCSV,
+  deduplicateParsed,
+  parseDeepLinkParams,
+} from './upi_parser.js';
+
+import {
+  getSyncConfig,
+  saveSyncConfig,
+  clearSyncConfig,
+  isSyncConfigured,
+  createPrivateSyncGist,
+  syncNow,
+  buildDevicePairURL,
+  parseDevicePairParams,
+} from './cloud_sync.js';
+
+import {
+  loadState,
+  saveState,
+  parseImportedJSON,
+  downloadBackup,
+} from './storage.js';
+
+import { icon, bucketIconName } from './icons.js';
+
+import {
+  BAR_PALETTE,
+  renderStackedCategoryBar,
+  renderDailySpendChart,
+  renderWeeklySpendChart,
+  renderTagLeakBars,
+} from './charts.js';
+
+// ============================================================================
+// Constants & Safe Escaping
+// ============================================================================
+
+const ESC_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+}
+
+function makeId(prefix = 'wl') {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function cloneState(s) {
+  return JSON.parse(JSON.stringify(s));
+}
+
+function fmtShortK(n) {
+  const num = Math.round(Number(n) || 0);
+  if (num >= 1000) {
+    const k = num / 1000;
+    return `₹${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return `₹${num}`;
+}
+
+function formatDateHeader(iso) {
+  const parts = String(iso || '').split('-').map(Number);
+  if (parts.length !== 3 || !parts[0]) return String(iso || '');
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const today = todayISO();
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  const yesterday = todayISO(y);
+  const label = `${days[d.getDay()]}, ${d.getDate()} ${months[d.getMonth()]}`;
+  if (iso === today) return `TODAY · ${label}`;
+  if (iso === yesterday) return `YESTERDAY · ${label}`;
+  return label;
+}
+
+function formatSyncTime(iso) {
+  if (!iso) return 'Not synced yet';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Recently';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  } catch {
+    return 'Recently';
+  }
+}
+
+function barColorForBucket(bucketId) {
+  const idx = BUCKETS.findIndex((b) => b.id === bucketId);
+  return BAR_PALETTE[idx >= 0 ? idx % BAR_PALETTE.length : 0];
+}
+
+function progressTone(pct, over) {
+  if (over || pct > 100) return 'is-terracotta';
+  if (pct > 80) return 'is-amber';
+  return 'is-sage';
+}
+
+function clampPct(pct) {
+  return Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+}
+
+function amountInputStyle(val) {
+  const len = Math.max(1, String(val ?? '').length || 1);
+  return `width:${Math.min(9, len + 0.5).toFixed(2)}ch;`;
+}
+
+function syncAmountInputWidth(el, val) {
+  if (!el) return;
+  const len = Math.max(1, String(val ?? '').length || 1);
+  el.style.width = `${Math.min(9, len + 0.5).toFixed(2)}ch`;
+}
+
+const ROLLOVER_LABELS = {
+  parties: 'Parties',
+  campus: 'Campus',
+  sda: 'SDA',
+  commute: 'Auto/Yulu',
+  essentials: 'Essentials',
+  subscriptions: 'Subs',
+  books: 'Books',
+};
+
+const PARENT_STATUS_LABELS = {
+  'to-ask': 'To Ask',
+  requested: 'Requested',
+  got: 'Got',
+};
+
+const INVEST_STEPS = [
+  { key: 'cushion', title: 'Build ₹10,000 emergency cushion' },
+  { key: 'learnBasics', title: 'Learn Nifty 50 Index fund basics' },
+  { key: 'directSip', title: 'Start ₹500–₹1,000 Direct SIP' },
+];
+
+// ============================================================================
+// App State & UI State
+// ============================================================================
+
+let state = loadState();
+let syncCfg = getSyncConfig();
+
+const ui = {
+  tab: 'today',
+  kpSection: 'nightmess',
+  kpTrayTotal: 0,
+  kpTrayParts: [],
+  kpCustomTag: '',
+  kpUnsorted: false,
+  chartMode: 'daily',
+  activeDayIdx: -1,
+  activeWeekIdx: -1,
+  search: '',
+  filterBucket: 'all',
+  filterTag: null,
+  triageDrafts: {}, // txId -> { bucketId, note, tagText }
+  customAllowanceOpen: false,
+  customAllowanceDraft: '',
+  parentFormOpen: false,
+  subFormOpen: false,
+  syncStatus: isSyncConfigured(syncCfg) ? (navigator.onLine === false ? 'offline' : 'local') : 'local',
+  syncBusy: false,
+  syncError: '',
+  sheet: null, // null | { type: 'tx'|'wishlist'|'upi', ... }
+  toastTimer: null,
+  lastUndo: null,
+};
+
+// DOM refs
+const viewRoot = document.getElementById('view-root');
+const fabAdd = document.getElementById('fab-add');
+const sheetBackdrop = document.getElementById('sheet-backdrop');
+const sheetEl = document.getElementById('sheet');
+const toastWrap = document.getElementById('toast-wrap');
+const importInput = document.getElementById('import-file-input');
+const upiCsvInput = document.getElementById('upi-csv-input');
+
+// Populate static dock icons
+document.querySelectorAll('.tab-btn .tab-icon[data-icon]').forEach((el) => {
+  el.innerHTML = icon(el.dataset.icon, 19);
+});
+if (fabAdd) {
+  const span = fabAdd.querySelector('[data-icon="plus"]');
+  if (span) span.innerHTML = icon('plus', 24);
+}
+
+// ============================================================================
+// Theme, Persistence, Sync Helpers & Toast
+// ============================================================================
+
+function applyTheme(theme) {
+  const mode = theme === 'light' || theme === 'dark' ? theme : 'auto';
+  if (mode === 'auto') {
+    document.documentElement.removeAttribute('data-theme');
+  } else {
+    document.documentElement.setAttribute('data-theme', mode);
+  }
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const isDark = mode === 'dark' || (mode === 'auto' && prefersDark);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', isDark ? '#0B0B0C' : '#FAF9F6');
+  const metaStatus = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+  if (metaStatus) metaStatus.setAttribute('content', isDark ? 'black-translucent' : 'default');
+}
+
+function commitState(next) {
+  state = ensureMonth(next, next.activeMonth);
+  saveState(state);
+  applyTheme(state.theme);
+}
+
+function syncDotClass() {
+  if (ui.syncStatus === 'synced' && isSyncConfigured(syncCfg)) return 'is-synced';
+  if (ui.syncStatus === 'offline') return 'is-offline';
+  return 'is-local';
+}
+
+async function runCloudSync(silent = false) {
+  syncCfg = getSyncConfig();
+  if (!isSyncConfigured(syncCfg)) {
+    ui.syncStatus = 'local';
+    if (!silent) renderSheet();
+    return;
+  }
+  ui.syncBusy = true;
+  ui.syncError = '';
+  if (ui.sheet?.type === 'upi' && ui.sheet.mode === 'cloud') renderSheet();
+
+  const res = await syncNow(state, syncCfg);
+  ui.syncBusy = false;
+  syncCfg = getSyncConfig();
+
+  if (res.status === 'synced' && res.mergedState) {
+    commitState(res.mergedState);
+    ui.syncStatus = 'synced';
+    ui.syncError = '';
+    render();
+    if (ui.sheet?.type === 'upi') renderSheet();
+    if (!silent) showToast(`Synced at ${formatSyncTime(res.syncedAt)}`);
+  } else if (res.status === 'offline') {
+    ui.syncStatus = 'offline';
+    ui.syncError = '';
+    render();
+    if (ui.sheet?.type === 'upi') renderSheet();
+    if (!silent) showToast('Offline — saved locally, will sync later');
+  } else {
+    ui.syncStatus = 'local';
+    ui.syncError = res.message || 'Cloud sync failed.';
+    render();
+    if (ui.sheet?.type === 'upi') renderSheet();
+    if (!silent) showToast(ui.syncError);
+  }
+}
+
+function showToast(message, undoFn = null, duration = 3600) {
+  if (ui.toastTimer) clearTimeout(ui.toastTimer);
+  ui.lastUndo = undoFn;
+  toastWrap.innerHTML = `
+    <div class="toast show" role="status">
+      <span>${esc(message)}</span>
+      ${undoFn ? `<button type="button" class="toast-undo" data-action="toast-undo">Undo</button>` : ''}
+    </div>
+  `;
+  ui.toastTimer = setTimeout(() => {
+    const t = toastWrap.querySelector('.toast');
+    if (t) t.classList.remove('show');
+    ui.lastUndo = null;
+    setTimeout(() => { toastWrap.innerHTML = ''; }, 240);
+  }, duration);
+}
+
+if (window.matchMedia) {
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const onChange = () => {
+    if (state.theme === 'auto') applyTheme('auto');
+  };
+  if (mq.addEventListener) mq.addEventListener('change', onChange);
+  else if (mq.addListener) mq.addListener(onChange);
+}
+
+window.addEventListener('offline', () => {
+  ui.syncStatus = 'offline';
+  render();
+});
+window.addEventListener('online', () => {
+  if (isSyncConfigured(syncCfg)) runCloudSync(true);
+});
+
+// ============================================================================
+// Navigation & Shared Header
+// ============================================================================
+
+function syncDock() {
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.dataset.tab === ui.tab;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+}
+
+function renderHeader(title, subtitle = '') {
+  const configured = isSyncConfigured(syncCfg);
+  const dotCls = configured ? syncDotClass() : 'is-local';
+  return `
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="topbar-title">${esc(title)}</h1>
+        ${subtitle ? `<div class="topbar-sub">${esc(subtitle)}</div>` : ''}
+      </div>
+      <div class="topbar-actions">
+        <div class="month-switcher" role="group" aria-label="Switch month">
+          <button type="button" class="icon-btn" data-action="prev-month" aria-label="Previous month">${icon('chevron-left', 14)}</button>
+          <span class="month-label num">${esc(formatMonthLabel(state.activeMonth))}</span>
+          <button type="button" class="icon-btn" data-action="next-month" aria-label="Next month">${icon('chevron-right', 14)}</button>
+        </div>
+        <button type="button" class="topbar-sync-btn" data-action="open-upi-sheet" aria-label="Sync UPI or Cloud">
+          <span class="sync-dot ${dotCls}"></span><span>UPI</span>
+        </button>
+        <button type="button" class="allowance-badge" data-action="jump-allowance" aria-label="Change monthly allowance">${esc(fmtShortK(state.allowance))}</button>
+      </div>
+    </header>
+  `;
+}
+
+// ============================================================================
+// Tab 1 — Today (Routine Hero + Keypad w/ Slider & Tags + Compact Mini-Log)
+// ============================================================================
+
+function getActiveKeypadSection() {
+  return KEYPAD_SECTIONS.find((s) => s.id === ui.kpSection) || KEYPAD_SECTIONS[0];
+}
+
+function renderKeypadCard(metrics) {
+  const section = getActiveKeypadSection();
+
+  const tabsHtml = KEYPAD_SECTIONS.map((sec) => `
+    <button type="button" class="kp-tab${sec.id === section.id ? ' active' : ''}" data-action="kp-tab" data-section="${esc(sec.id)}">${esc(sec.label)}</button>
+  `).join('');
+
+  const yuluStrip = section.id === 'commute'
+    ? `
+      <div class="yulu-strip">
+        <div>
+          <div class="yulu-bal">Yulu Wallet · ${esc(formatINR(metrics.yuluBalance))}</div>
+          <div class="yulu-sub">${Math.round(state.yuluWallet?.ridesLogged || 0)} rides logged · no double-count</div>
+        </div>
+        <div class="yulu-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="yulu-topup" data-amount="500">+₹500</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="yulu-ride" data-fare="20">−₹20</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  const gridClass = section.items.length >= 6 ? 'kp-grid cols-3' : 'kp-grid';
+  const itemsHtml = section.items.length
+    ? `
+      <div class="${gridClass}">
+        ${section.items.map((item) => {
+          const priceLabel = item.yuluRide ? `−${formatINR(item.amount)}` : formatINR(item.amount);
+          return `
+            <button type="button" class="kp-btn" data-action="kp-item" data-section="${esc(section.id)}" data-item="${esc(item.id)}">
+              <span class="kp-btn-label">${esc(item.label)}</span>
+              <span class="kp-btn-price">${esc(priceLabel)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `
+    : '';
+
+  const isNightMess = section.mode === 'brackets';
+  const bracketRowHtml = `
+    <div class="bracket-row" role="group" aria-label="Stackable amount brackets">
+      <button type="button" class="bracket-btn${isNightMess ? ' primary' : ''}" data-action="kp-bracket" data-amount="50">+₹50</button>
+      <button type="button" class="bracket-btn" data-action="kp-bracket" data-amount="20">+₹20</button>
+      <button type="button" class="bracket-btn" data-action="kp-bracket" data-amount="10">+₹10</button>
+    </div>
+  `;
+
+  const sliderVal = Math.min(1500, Math.max(0, ui.kpTrayTotal));
+  const customRowHtml = `
+    <div class="kp-custom-row">
+      <div class="kp-amt-wrap">
+        <span>₹</span>
+        <input id="kp-custom-amt" type="number" inputmode="numeric" min="0" max="50000" step="1" class="kp-amt-input" placeholder="0" value="${ui.kpTrayTotal > 0 ? esc(ui.kpTrayTotal) : ''}" aria-label="Custom keypad amount">
+      </div>
+      <input id="kp-amt-slider" type="range" min="0" max="1500" step="10" class="kp-slider" value="${esc(sliderVal)}" aria-label="Slide to pick amount">
+    </div>
+    <div class="kp-tag-row">
+      <input id="kp-custom-tag" type="text" class="kp-tag-input" placeholder="Optional #tag or note…" value="${esc(ui.kpCustomTag)}" autocomplete="off" aria-label="Optional tag or note">
+      <button type="button" class="kp-unsorted-pill${ui.kpUnsorted ? ' active' : ''}" data-action="kp-toggle-unsorted" aria-pressed="${ui.kpUnsorted}">
+        ${ui.kpUnsorted ? icon('inbox', 12) : ''}<span>${ui.kpUnsorted ? 'Unsorted' : 'Dump?'}</span>
+      </button>
+    </div>
+  `;
+
+  const trayPartsText = ui.kpTrayParts.length > 1
+    ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
+    : `${ui.kpUnsorted ? 'Goes to Nightly Sort Queue' : (BUCKET_MAP[section.bucketId]?.shortName || '')}`;
+
+  const trayHtml = ui.kpTrayTotal > 0
+    ? `
+      <div class="kp-tray" id="kp-tray-box">
+        <div style="min-width:0;">
+          <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
+          <div class="kp-tray-meta" id="kp-tray-meta">${esc(trayPartsText)}</div>
+        </div>
+        <div class="kp-tray-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
+          <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+        </div>
+      </div>
+    `
+    : `<div id="kp-tray-box">${isNightMess ? `<div class="muted" style="font-size:11.5px;text-align:center;margin-top:2px;">Stack <strong>+₹50/+₹20/+₹10</strong>, slide an amount, or toggle <strong>Dump?</strong></div>` : ''}</div>`;
+
+  return `
+    <div class="keypad-card" aria-label="Quick-log keypad">
+      <div class="row-between">
+        <span class="eyebrow">Quick-Log Keypad</span>
+        <button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="open-new-tx">Full Sheet</button>
+      </div>
+      <div class="kp-tabs" role="tablist" aria-label="Keypad categories">${tabsHtml}</div>
+      ${yuluStrip}
+      ${itemsHtml}
+      ${bracketRowHtml}
+      ${customRowHtml}
+      ${trayHtml}
+    </div>
+  `;
+}
+
+function renderMiniLogCard(metrics) {
+  const unsortedCount = (metrics.unsortedTxs || []).length;
+  const todayList = (metrics.todayTxs || []).slice(0, 4);
+  const todaySum = (metrics.todayTxs || []).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+
+  const rowsHtml = todayList.length
+    ? todayList.map((tx) => `
+        <button type="button" class="mini-log-row" data-action="edit-tx" data-id="${esc(tx.id)}" style="width:100%;text-align:left;">
+          <span class="row" style="min-width:0;gap:7px;">
+            <span class="muted">${icon(bucketIconName(tx.bucketId), 14)}</span>
+            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tx.note)}</span>
+            ${tx.unsorted ? `<span class="dup-badge">Unsorted</span>` : ''}
+          </span>
+          <span class="num" style="font-weight:650;flex-shrink:0;">${esc(formatINR(tx.amount))}</span>
+        </button>
+      `).join('')
+    : `<div class="muted" style="font-size:12px;padding:4px 0;">Nothing logged today yet — tap the keypad above.</div>`;
+
+  return `
+    <div class="mini-log-card">
+      <div class="row-between" style="gap:6px;">
+        <div class="row" style="gap:6px;">
+          <span class="eyebrow">Today · ${esc(formatINR(todaySum))}</span>
+        </div>
+        ${unsortedCount > 0
+          ? `<button type="button" class="unsorted-pill-cta" data-action="goto-triage">${unsortedCount} Unsorted · Sort Tonight ${icon('arrow-right', 12)}</button>`
+          : `<button type="button" class="muted" style="font-size:11.5px;font-weight:600;" data-action="goto-log">View Log</button>`}
+      </div>
+      <div>${rowsHtml}</div>
+    </div>
+  `;
+}
+
+function renderToday(metrics) {
+  const sampleBanner = state.isSampleData
+    ? `
+      <div class="sample-banner" role="status">
+        <span class="sample-banner-text">${icon('sparkles', 14)}<span>Sample IITD month · Start fresh ₹0</span></span>
+        <button type="button" class="sample-banner-btn" data-action="start-fresh">Start fresh</button>
+      </div>
+    `
+    : '';
+
+  const rs = metrics.routineSummary;
+  const safeTone = metrics.dailyRoutineRemaining < 0 ? 'terracotta' : '';
+  const weekly = metrics.weeklyCampus;
+  const weeklyTone = weekly.status === 'over' ? 'is-terracotta' : weekly.status === 'watch' ? 'is-amber' : 'is-sage';
+  const weeklyLabel = weekly.status === 'over' ? 'Over pace' : weekly.status === 'watch' ? 'Watch pace' : 'On pace';
+  const weeklySub = weekly.remaining >= 0
+    ? `${formatINR(weekly.remaining)} buffer left this week`
+    : `${formatINR(Math.abs(weekly.remaining))} over weekly pace`;
+
+  const rfRows = RING_FENCE_IDS.map((id) => {
+    const bucket = BUCKET_MAP[id];
+    const isProteinParents = id === 'protein' && metrics.parentsCoverProtein;
+    const checked = isProteinParents ? true : Boolean(metrics.ringFenceState[id]);
+    const cap = metrics.caps[id] || 0;
+    const subText = isProteinParents
+      ? 'Covered by parents · shifted 60/40 to Wishlist & Buffer'
+      : id === 'protein'
+        ? 'Gym & fuel checklist'
+        : id === 'wishlist'
+          ? (checked ? 'Auto-credited to Wishlist Pool' : 'Tap to lock into Wishlist Pool')
+          : (checked ? 'Auto-credited to Buffer' : 'Tap to lock into Buffer');
+    return `
+      <button type="button" class="check-row${checked ? ' is-checked' : ''}" data-action="toggle-rf" data-bucket="${esc(id)}" aria-pressed="${checked}"${isProteinParents ? ' disabled' : ''}>
+        <span class="check-box${checked ? ' checked' : ''}">${checked ? icon('check', 14) : ''}</span>
+        <span class="check-info">
+          <span class="check-title">${esc(bucket.shortName)}</span>
+          <span class="check-sub">${esc(subText)}</span>
+        </span>
+        <span class="check-amount">${isProteinParents ? '₹0 (Parents)' : esc(formatINR(cap))}</span>
+      </button>
+    `;
+  }).join('');
+
+  const rfCount = RING_FENCE_IDS.filter((id) => (id === 'protein' && metrics.parentsCoverProtein) || Boolean(metrics.ringFenceState[id])).length;
+  const rfPct = clampPct((rfCount / 3) * 100);
+  const party = metrics.partyPot;
+  const partyTone = progressTone(party.pct, party.over);
+  const nightsText = party.remaining < 0
+    ? `${formatINR(Math.abs(party.remaining))} over pot`
+    : `~${party.nightsLeft} Delhi ${party.nightsLeft === 1 ? 'night' : 'nights'} left`;
+
+  return `
+    <section class="view active" data-view="today">
+      ${renderHeader('Money OS')}
+      ${sampleBanner}
+
+      <div class="hero-card compact hero-routines">
+        <div class="routine-grid">
+          <div class="routine-tile">
+            <span class="routine-name">${esc(rs.campusMess.label)}</span>
+            <span class="routine-rem ${rs.campusMess.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.campusMess.remaining))}</span>
+            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.campusMess.perDay)))}/day left</span>
+          </div>
+          <div class="routine-tile">
+            <span class="routine-name">${esc(rs.sdaFood.label)}</span>
+            <span class="routine-rem ${rs.sdaFood.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.sdaFood.remaining))}</span>
+            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.sdaFood.perDay)))}/day left</span>
+          </div>
+          <div class="routine-tile">
+            <span class="routine-name">${esc(rs.partyRoutine.label)}</span>
+            <span class="routine-rem ${rs.partyRoutine.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.partyRoutine.remaining))}</span>
+            <span class="routine-sub">~${esc(rs.partyRoutine.nightsLeft)} Delhi nights</span>
+          </div>
+          <div class="routine-tile">
+            <span class="routine-name">Auto &amp; Other</span>
+            <span class="routine-rem ${rs.dailyOther.remaining < 0 ? 'terracotta' : ''}">${esc(formatINR(rs.dailyOther.remaining))}</span>
+            <span class="routine-sub">${esc(formatINR(Math.max(0, rs.dailyOther.perDay)))}/day left</span>
+          </div>
+        </div>
+        <div class="hero-safe-footer">
+          <div class="hero-safe-left">
+            <span class="eyebrow">Safe to spend today</span>
+            <span class="hero-safe-num ${safeTone}">${esc(formatINR(metrics.safeToSpendToday))}</span>
+          </div>
+          <span class="hero-safe-formula">Daily routines (${esc(formatINR(Math.max(0, metrics.dailyRoutineRemaining)))}) ÷ ${metrics.daysRemaining}d · Party separate</span>
+        </div>
+      </div>
+
+      ${renderKeypadCard(metrics)}
+
+      ${renderMiniLogCard(metrics)}
+
+      <div class="card">
+        <div class="pace-row">
+          <span class="card-title">Weekly Campus Pace</span>
+          <span class="status-pill ${weeklyTone}">${esc(weeklyLabel)}</span>
+        </div>
+        <div class="row-between mb-8">
+          <span class="num" style="font-size:13.5px;font-weight:650;">${esc(formatINR(weekly.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(weekly.target))}</span></span>
+          <span class="muted" style="font-size:12px;">${esc(weeklySub)}</span>
+        </div>
+        <div class="progress-track thin">
+          <div class="progress-fill ${weeklyTone}" style="width:${clampPct(weekly.pct)}%;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <div class="card-title">1st-of-Month Ring-Fence</div>
+            <div class="muted num" style="font-size:12px;margin-top:2px;">${esc(formatINR(metrics.ringFenceTotal))} locked priority</div>
+          </div>
+          <span class="status-pill ${rfCount === 3 ? 'is-sage' : 'is-neutral'} num">${rfCount} / 3 locked</span>
+        </div>
+        <div class="progress-track thin mb-8">
+          <div class="progress-fill is-sage" style="width:${rfPct}%;"></div>
+        </div>
+        <div>${rfRows}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="row">
+            <span class="bucket-icon">${icon('moon', 17)}</span>
+            <div>
+              <div class="card-title">Party-Night Pot</div>
+              <div class="muted" style="font-size:12px;">Delhi outings, liquor &amp; split Uber</div>
+            </div>
+          </div>
+          <span class="status-pill ${party.over ? 'is-terracotta' : 'is-neutral'} num">${esc(nightsText)}</span>
+        </div>
+        <div class="row-between mb-8">
+          <span class="num" style="font-size:13.5px;font-weight:650;">${esc(formatINR(Math.max(0, party.remaining)))} left</span>
+          <span class="muted num" style="font-size:12px;">${esc(formatINR(party.spent))} / ${esc(formatINR(party.cap))}</span>
+        </div>
+        <div class="progress-track thin">
+          <div class="progress-fill ${partyTone}" style="width:${clampPct(party.pct)}%;"></div>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:8px;">Kept separate so parties never inflate weekday safe-to-spend.</div>
+      </div>
+    </section>
+  `;
+}
+
+// ============================================================================
+// Tab 2 — Insights (Color Legend + 10 Buckets + Tag Leaks + Charts)
+// ============================================================================
+
+function computeDynamicInsight(metrics) {
+  const topTag = metrics.tagBreakdown[0];
+  const nm = metrics.tagBreakdown.find((t) => t.tag === '#night-mess');
+  const swiggy = metrics.tagBreakdown.find((t) => t.tag === '#swiggy' || t.tag === '#zomato');
+  const wishlistLeft = state.wishlistItems
+    .filter((w) => !w.bought)
+    .map((w) => ({ name: w.name, left: Math.max(0, w.target - w.allocated) }))
+    .filter((w) => w.left > 0)
+    .sort((a, b) => a.left - b.left)[0];
+
+  if (swiggy && swiggy.spent >= 250) {
+    const monthly = Math.round(swiggy.spent * 0.5);
+    return `Cutting half your <strong>${esc(swiggy.tag)}</strong> orders frees <strong>${formatINR(monthly)}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
+  }
+  if (nm && nm.count >= 2) {
+    const saved = 100 * 4;
+    return `Trimming ₹100/wk on <strong>#night-mess</strong> saves <strong>${formatINR(saved)}/mo</strong>${wishlistLeft ? ` toward ${esc(wishlistLeft.name)}.` : ' for Wishlist rollover.'}`;
+  }
+  if (metrics.weeklyCampus.over) {
+    const over = metrics.weeklyCampus.spent - metrics.weeklyCampus.target;
+    return `Campus spend is <strong>${formatINR(over)}</strong> over weekly target. Swapping SDA coffee (₹80) for Nescafe (₹20) saves ₹60 a cup.`;
+  }
+  if (topTag) {
+    return `Top tag this month is <strong>${esc(topTag.tag)}</strong> at <strong>${formatINR(topTag.spent)}</strong> (${topTag.count}×). Tap it above to review entries.`;
+  }
+  return `Use the Quick-Log Keypad or Sync UPI to unlock live pace alerts and tag leak insights.`;
+}
+
+function renderInsights(metrics) {
+  const dailyBars = metrics.dailyBars;
+  let dayIdx = ui.activeDayIdx;
+  if (dayIdx < 0 || dayIdx >= dailyBars.length) {
+    const tIdx = dailyBars.findIndex((d) => d.isToday);
+    dayIdx = tIdx >= 0 ? tIdx : dailyBars.length - 1;
+  }
+  const activeDay = dailyBars[dayIdx] || { label: '', dayNum: '', spent: 0, discretionarySpent: 0 };
+
+  const currentDom = new Date().getDate();
+  const isCurrentMonth = state.activeMonth === todayISO().slice(0, 7);
+  const autoWeekIdx = isCurrentMonth ? Math.min(3, Math.floor((currentDom - 1) / 7)) : 3;
+  const weekIdx = ui.activeWeekIdx >= 0 && ui.activeWeekIdx < metrics.weeklyBars.length ? ui.activeWeekIdx : autoWeekIdx;
+  const chartWeekly = metrics.weeklyBars.map((w, idx) => ({
+    ...w,
+    spent: w.campusSpent,
+    isCurrent: idx === weekIdx,
+  }));
+  const activeWeek = metrics.weeklyBars[weekIdx] || { label: 'W1', range: '', campusSpent: 0, spent: 0, target: metrics.weeklyCampus.target };
+
+  const chartSvg = ui.chartMode === 'daily'
+    ? renderDailySpendChart(dailyBars, metrics.dailySafeGuide, dayIdx)
+    : renderWeeklySpendChart(chartWeekly, metrics.weeklyCampus.target);
+
+  const tooltipHtml = ui.chartMode === 'daily'
+    ? `<span><strong>${esc(activeDay.label)} ${esc(activeDay.dayNum)}</strong> · Total ${esc(formatINR(activeDay.spent))}</span><span class="${activeDay.spent > metrics.dailySafeGuide ? 'terracotta' : 'sage'}"><strong>${esc(formatINR(activeDay.discretionarySpent))}</strong> flex</span>`
+    : `<span><strong>${esc(activeWeek.label)} (${esc(activeWeek.range)})</strong> · Campus ${esc(formatINR(activeWeek.campusSpent))}</span><span>Target <strong>${esc(formatINR(activeWeek.target))}</strong></span>`;
+
+  const bucketStatsForBar = metrics.bucketStats.map((b) => ({
+    ...b,
+    color: barColorForBucket(b.id),
+  }));
+
+  const activeTotalSpent = metrics.totalSpent || 0;
+  const catLegendHtml = bucketStatsForBar
+    .filter((b) => b.spent > 0)
+    .map((b) => {
+      const share = activeTotalSpent > 0 ? Math.round((b.spent / activeTotalSpent) * 100) : 0;
+      return `
+        <span class="cat-legend-item">
+          <span class="cat-dot" style="background:${esc(b.color)};"></span>
+          <span>${esc(b.shortName)} ${share}%</span>
+        </span>
+      `;
+    }).join('');
+
+  const bucketRows = metrics.bucketStats.map((b) => {
+    const tone = progressTone(b.pct, b.over);
+    const remText = b.cap === 0 && b.id === 'protein' && metrics.parentsCoverProtein
+      ? 'Parents cover'
+      : b.remaining >= 0
+        ? `${formatINR(b.remaining)} left`
+        : `${formatINR(Math.abs(b.remaining))} over`;
+    return `
+      <button type="button" class="bucket-row" data-action="filter-bucket-go" data-bucket="${esc(b.id)}">
+        <span class="bucket-icon">${icon(bucketIconName(b.id), 17)}</span>
+        <span class="bucket-main">
+          <span class="bucket-top">
+            <span class="bucket-name">${esc(b.shortName)}</span>
+            <span class="bucket-nums">${esc(formatINR(b.spent))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(b.cap))}</span></span>
+          </span>
+          <span class="progress-track thin">
+            <span class="progress-fill ${tone}" style="width:${clampPct(b.pct)}%;"></span>
+          </span>
+          <span class="bucket-meta">
+            <span>${b.count} ${b.count === 1 ? 'entry' : 'entries'}</span>
+            <span class="${b.over && !(b.id === 'protein' && metrics.parentsCoverProtein) ? 'terracotta' : ''}">${esc(remText)}</span>
+          </span>
+        </span>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <section class="view active" data-view="insights">
+      ${renderHeader('Insights', `${formatINR(metrics.totalSpent)} spent this month`)}
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <div class="card-title">${ui.chartMode === 'daily' ? '7-Day Spend' : 'Weekly Campus Pace'}</div>
+            <div class="muted" style="font-size:12px;">${ui.chartMode === 'daily' ? 'Tap any bar to inspect the day' : 'Daily routines vs weekly campus target'}</div>
+          </div>
+        </div>
+        <div class="segmented mb-12" role="tablist" aria-label="Chart timeframe">
+          <button type="button" class="seg-btn${ui.chartMode === 'daily' ? ' active' : ''}" data-action="chart-mode" data-mode="daily">Daily (7d)</button>
+          <button type="button" class="seg-btn${ui.chartMode === 'weekly' ? ' active' : ''}" data-action="chart-mode" data-mode="weekly">Weekly (4w)</button>
+        </div>
+        <div class="chart-wrap">
+          ${chartSvg}
+          <div class="chart-tooltip">${tooltipHtml}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <div class="card-title">Category Breakdown</div>
+            <div class="muted" style="font-size:12px;">10 IITD buckets · tap to filter Log</div>
+          </div>
+          <span class="eyebrow num">${esc(formatINR(metrics.totalCap))}</span>
+        </div>
+        ${renderStackedCategoryBar(bucketStatsForBar)}
+        ${catLegendHtml ? `<div class="cat-legend">${catLegendHtml}</div>` : ''}
+        <div class="divider"></div>
+        <div>${bucketRows}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <div class="card-title">Where Your Money Is Going</div>
+            <div class="muted" style="font-size:12px;">Tap any #tag to filter Log</div>
+          </div>
+        </div>
+        <div class="stack-sm">
+          ${renderTagLeakBars(metrics.tagBreakdown, ui.filterTag)}
+        </div>
+      </div>
+
+      <div class="callout">
+        <span class="callout-icon">${icon('sparkles', 18)}</span>
+        <div>${computeDynamicInsight(metrics)}</div>
+      </div>
+    </section>
+  `;
+}
+
+// ============================================================================
+// Tab 3 — Goals (Rollover + Wishlist + Ask Parents + Subs + Investing Roadmap)
+// ============================================================================
+
+function renderGoals(metrics) {
+  const rb = metrics.rolloverBreakdown;
+  const rolloverItems = DISCRETIONARY_IDS.map((id) => `
+    <div class="rollover-item">
+      <span class="muted">${esc(ROLLOVER_LABELS[id] || BUCKET_MAP[id].shortName)}</span>
+      <span class="num" style="font-weight:650;">${esc(formatINR(rb[id] || 0))}</span>
+    </div>
+  `).join('');
+
+  const historyHtml = (state.rolloverHistory || []).length
+    ? `
+      <div class="divider"></div>
+      <div class="eyebrow mb-8">Past Rollovers</div>
+      <div>
+        ${state.rolloverHistory.slice(0, 5).map((h) => `
+          <div class="rollover-hist-row">
+            <span><strong>${esc(formatMonthLabel(h.month))}</strong> <span class="muted">· ${esc(h.date)}</span></span>
+            <span class="sage num" style="font-weight:650;">+${esc(formatINR(h.amount))}</span>
+          </div>
+        `).join('')}
+      </div>
+    `
+    : '';
+
+  const wishlistCards = state.wishlistItems.length
+    ? state.wishlistItems.map((item) => {
+        const pct = item.target > 0 ? (item.allocated / item.target) * 100 : 0;
+        const canFund = !item.bought && item.allocated < item.target;
+        return `
+          <div class="wishlist-card">
+            <div class="row-between">
+              <div style="min-width:0;">
+                <div style="font-size:14px;font-weight:650;letter-spacing:-0.015em;${item.bought ? 'text-decoration:line-through;color:var(--muted);' : ''}">${esc(item.name)}</div>
+                <div class="muted num" style="font-size:12px;margin-top:2px;">${esc(formatINR(item.allocated))} of ${esc(formatINR(item.target))}</div>
+              </div>
+              <span class="status-pill ${item.bought ? 'is-sage' : pct >= 100 ? 'is-sage' : 'is-neutral'} num">${item.bought ? 'Bought' : `${clampPct(pct)}%`}</span>
+            </div>
+            <div class="progress-track thin">
+              <div class="progress-fill ${item.bought || pct >= 100 ? 'is-sage' : 'is-ink'}" style="width:${clampPct(pct)}%;"></div>
+            </div>
+            <div class="wishlist-actions">
+              ${canFund ? `<button type="button" class="btn btn-secondary btn-sm" data-action="wl-fund" data-id="${esc(item.id)}">Fund +₹500</button>` : ''}
+              <button type="button" class="btn btn-ghost btn-sm" data-action="wl-toggle-bought" data-id="${esc(item.id)}">${item.bought ? 'Unmark' : 'Mark Bought'}</button>
+              <button type="button" class="btn btn-ghost btn-sm terracotta" data-action="wl-delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.name)}">${icon('trash', 15)}</button>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="empty-state"><strong>No wishlist items yet</strong><span>Add shoes, earbuds, or a trip fund to route surplus cash here.</span></div>`;
+
+  const proteinBase = getBucketCaps(state.allowance, { parentsCoverProtein: false }).protein;
+  const parentRowsHtml = (state.parentAskItems || []).length
+    ? state.parentAskItems.map((it) => `
+        <div class="parent-row">
+          <div class="parent-info">
+            <span class="parent-title">${esc(it.name)}</span>
+            <span class="parent-meta">
+              <span class="parent-cat-pill">${esc(it.category)}</span>
+              <span>~${esc(formatINR(it.estCost))}</span>
+              ${it.note ? `<span>· ${esc(it.note)}</span>` : ''}
+            </span>
+          </div>
+          <div class="row" style="gap:4px;flex-shrink:0;">
+            <button type="button" class="parent-status is-${esc(it.status)}" data-action="pa-cycle" data-id="${esc(it.id)}" aria-label="Cycle status for ${esc(it.name)}">${esc(PARENT_STATUS_LABELS[it.status] || it.status)}</button>
+            <button type="button" class="icon-btn" style="min-width:32px;min-height:32px;width:32px;height:32px;" data-action="pa-delete" data-id="${esc(it.id)}" aria-label="Delete ${esc(it.name)}">${icon('trash', 14)}</button>
+          </div>
+        </div>
+      `).join('')
+    : `<div class="empty-state">No items yet — list bulk protein, body wash, or textbooks to ask separately.</div>`;
+
+  const activeMonth = state.activeMonth;
+  const subRowsHtml = (state.subscriptions || []).length
+    ? state.subscriptions.map((sub) => {
+        const logged = sub.lastLoggedMonth === activeMonth;
+        return `
+          <div class="sub-row">
+            <div class="sub-info">
+              <span class="sub-title">${esc(sub.name)}</span>
+              <span class="sub-day">Bills day ${esc(sub.billingDay)}</span>
+            </div>
+            <span class="sub-amount">${esc(formatINR(sub.amount))}</span>
+            <div class="sub-actions">
+              ${logged
+                ? `<span class="status-pill is-sage">Logged</span>`
+                : `<button type="button" class="btn btn-secondary btn-sm" data-action="sub-log" data-id="${esc(sub.id)}">Log</button>`}
+              <button type="button" class="icon-btn" style="min-width:32px;min-height:32px;width:32px;height:32px;" data-action="sub-delete" data-id="${esc(sub.id)}" aria-label="Delete ${esc(sub.name)}">${icon('trash', 14)}</button>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : `<div class="empty-state">Add recurring Spotify, iCloud, or YouTube plans to track them cleanly.</div>`;
+
+  const bufPct = state.bufferTarget > 0 ? (state.bufferBalance / state.bufferTarget) * 100 : 0;
+  const invCheck = state.investingChecklist || { cushion: false, learnBasics: false, directSip: false };
+  const invHtml = INVEST_STEPS.map((step) => {
+    const done = Boolean(invCheck[step.key]);
+    return `
+      <button type="button" class="invest-step${done ? ' is-done' : ''}" data-action="toggle-invest-step" data-step="${esc(step.key)}" aria-pressed="${done}">
+        <span class="check-box${done ? ' checked' : ''}" style="width:20px;height:20px;">${done ? icon('check', 12) : ''}</span>
+        <span style="${done ? 'text-decoration:line-through;' : 'font-weight:550;'}">${esc(step.title)}</span>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <section class="view active" data-view="goals">
+      ${renderHeader('Goals', 'Rollover, parents & SIP')}
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <span class="eyebrow">Month-End Rollover</span>
+            <div class="hero-number" style="margin-top:4px;">
+              <span class="hero-cur" style="font-size:20px;">₹</span>
+              <span class="hero-int" style="font-size:34px;">${esc(Math.round(metrics.rolloverEligible).toLocaleString('en-IN'))}</span>
+            </div>
+          </div>
+          <span class="status-pill is-sage">Eligible</span>
+        </div>
+        <div class="muted mb-12" style="font-size:12px;">Unspent across all 7 discretionary buckets for ${esc(formatMonthLabel(state.activeMonth))}.</div>
+        <div class="rollover-grid mb-12">${rolloverItems}</div>
+        <button type="button" class="btn btn-primary btn-block" data-action="perform-rollover">
+          Roll ${esc(formatINR(metrics.rolloverEligible))} into Wishlist ${icon('arrow-right', 16)}
+        </button>
+        ${historyHtml}
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <span class="eyebrow">Wishlist Pool</span>
+            <div class="num" style="font-size:24px;font-weight:700;letter-spacing:-0.025em;margin-top:2px;">${esc(formatINR(state.wishlistPool))}</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-new-wishlist">${icon('plus', 15)} Add Item</button>
+        </div>
+        <div class="stack">${wishlistCards}</div>
+      </div>
+
+      <div class="card" id="parents-card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div class="row">
+            <span class="bucket-icon">${icon('users', 17)}</span>
+            <div>
+              <div class="card-title">Ask Parents Separately</div>
+              <div class="muted num" style="font-size:12px;">Saves ~${esc(formatINR(metrics.parentAskSavingsTotal))} off allowance</div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pa-toggle-form">${ui.parentFormOpen ? 'Close' : '+ Add'}</button>
+        </div>
+
+        <div class="parent-savings-banner mb-12">
+          <div style="min-width:0;">
+            <div style="font-size:13px;font-weight:650;">Parents cover Protein</div>
+            <div class="muted" style="font-size:11.5px;">Shifts ${esc(formatINR(proteinBase))} → 60% Wishlist / 40% Buffer</div>
+          </div>
+          <button type="button" class="toggle-switch${metrics.parentsCoverProtein ? ' on' : ''}" data-action="toggle-parents-protein" role="switch" aria-checked="${metrics.parentsCoverProtein}" aria-label="Parents cover Protein">
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+
+        <div>${parentRowsHtml}</div>
+
+        ${ui.parentFormOpen ? `
+          <form class="inline-add-form" id="parent-add-form">
+            <input id="pa-name" type="text" class="input" placeholder="Item (e.g. Multivitamin / Oats)" required>
+            <div class="grid-2">
+              <select id="pa-cat" class="select">
+                <option value="Nutrition">Nutrition</option>
+                <option value="Essentials">Essentials</option>
+                <option value="Academics">Academics</option>
+                <option value="Gear">Gear</option>
+              </select>
+              <input id="pa-cost" type="number" inputmode="numeric" min="0" class="input num" placeholder="Est. ₹">
+            </div>
+            <input id="pa-note" type="text" class="input" placeholder="Note (optional)">
+            <button type="submit" class="btn btn-primary btn-sm">Add to List</button>
+          </form>
+        ` : ''}
+
+        <button type="button" class="btn btn-secondary btn-block btn-sm mt-12" data-action="pa-copy-whatsapp">
+          ${icon('copy', 15)} Copy WhatsApp List
+        </button>
+      </div>
+
+      <div class="card" id="subs-card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="row">
+            <span class="bucket-icon">${icon('repeat', 17)}</span>
+            <div>
+              <div class="card-title">Subscriptions</div>
+              <div class="muted num" style="font-size:12px;">${esc(formatINR(metrics.subscriptionsMonthlyTotal))}/mo active recurring</div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="sub-toggle-form">${ui.subFormOpen ? 'Close' : '+ Add'}</button>
+        </div>
+
+        <div>${subRowsHtml}</div>
+
+        ${ui.subFormOpen ? `
+          <form class="inline-add-form" id="sub-add-form">
+            <input id="sub-name" type="text" class="input" placeholder="Service (e.g. ChatGPT Plus)" required>
+            <div class="grid-2">
+              <input id="sub-amount" type="number" inputmode="numeric" min="1" class="input num" placeholder="₹ / month" required>
+              <input id="sub-day" type="number" inputmode="numeric" min="1" max="31" class="input num" placeholder="Bill day (1-31)" value="1">
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">Save Subscription</button>
+          </form>
+        ` : ''}
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div class="row">
+            <span class="bucket-icon">${icon('shield', 17)}</span>
+            <div>
+              <div class="card-title">Buffer &amp; Starter SIP</div>
+              <div class="muted" style="font-size:12px;">Emergency cushion &amp; Nifty 50 roadmap</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack-sm mb-12">
+          <div class="row-between">
+            <span style="font-size:13px;font-weight:600;">Emergency Cushion</span>
+            <span class="num" style="font-size:13px;font-weight:650;">${esc(formatINR(state.bufferBalance))} <span class="muted" style="font-weight:500;">/ ${esc(formatINR(state.bufferTarget))}</span></span>
+          </div>
+          <div class="progress-track thin">
+            <div class="progress-fill is-sage" style="width:${clampPct(bufPct)}%;"></div>
+          </div>
+          <div class="row mt-8" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-buffer" data-delta="500">+₹500</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-buffer" data-delta="1000">+₹1,000</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="adjust-buffer" data-delta="-500">−₹500</button>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="stack-sm">
+          <div class="row-between">
+            <span class="row" style="font-size:13px;font-weight:600;">${icon('trending', 15)} Nifty 50 Index SIP</span>
+            <span class="num" style="font-size:15px;font-weight:700;">${esc(formatINR(state.sipBalance))}</span>
+          </div>
+          <div class="muted" style="font-size:12px;">Monthly goal: ${esc(formatINR(state.sipMonthlyTarget))} starter SIP</div>
+          <div class="row mt-8" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-sip" data-delta="500">+₹500</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="adjust-sip" data-delta="1000">+₹1,000</button>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="eyebrow">Investing Starter Roadmap</div>
+        <div class="invest-roadmap">${invHtml}</div>
+      </div>
+    </section>
+  `;
+}
+
+// ============================================================================
+// Tab 4 — Log (Nightly Sort Queue + Ledger + Settings & Cloud Sync)
+// ============================================================================
+
+function getTriageDraft(tx) {
+  if (!ui.triageDrafts[tx.id]) {
+    ui.triageDrafts[tx.id] = {
+      bucketId: tx.bucketId || 'campus',
+      note: tx.note || '',
+      tagText: '',
+    };
+  }
+  return ui.triageDrafts[tx.id];
+}
+
+function renderTriageCard(metrics) {
+  const list = metrics.unsortedTxs || [];
+  if (!list.length) return '';
+
+  const itemsHtml = list.map((tx) => {
+    const draft = getTriageDraft(tx);
+    const pills = BUCKETS.map((b) => `
+      <button type="button" class="triage-b-pill${draft.bucketId === b.id ? ' active' : ''}" data-action="triage-bucket" data-id="${esc(tx.id)}" data-bucket="${esc(b.id)}">${esc(b.shortName)}</button>
+    `).join('');
+    return `
+      <div class="triage-item">
+        <div class="triage-top">
+          <div style="min-width:0;">
+            <strong style="font-size:13.5px;">${esc(tx.note)}</strong>
+            <div class="muted num" style="font-size:11px;">${esc(tx.date)}</div>
+          </div>
+          <span class="num" style="font-size:15px;font-weight:700;">${esc(formatINR(tx.amount))}</span>
+        </div>
+        <div class="triage-buckets">${pills}</div>
+        <div class="triage-actions">
+          <input type="text" class="kp-tag-input" data-triage-tag="${esc(tx.id)}" placeholder="Add #tag or note (optional)" value="${esc(draft.tagText)}" autocomplete="off">
+          <button type="button" class="btn btn-primary btn-sm" data-action="triage-save" data-id="${esc(tx.id)}">${icon('check', 14)} Save</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="triage-card" id="triage-card">
+      <div class="row-between">
+        <div class="row" style="gap:7px;">
+          <span class="amber">${icon('inbox', 16)}</span>
+          <div>
+            <div class="card-title">Nightly Sort Queue</div>
+            <div class="muted" style="font-size:11.5px;">Tap a bucket to file random daily dumps</div>
+          </div>
+        </div>
+        <span class="status-pill is-amber num">${list.length} left</span>
+      </div>
+      <div class="stack-sm">${itemsHtml}</div>
+    </div>
+  `;
+}
+
+function getFilteredTransactions(monthTxs) {
+  const q = ui.search.trim().toLowerCase();
+  const bucket = ui.filterBucket;
+  const tag = ui.filterTag ? normalizeTag(ui.filterTag) : null;
+
+  return monthTxs.filter((tx) => {
+    if (bucket !== 'all' && tx.bucketId !== bucket) return false;
+    if (tag && !(tx.tags || []).some((t) => normalizeTag(t) === tag)) return false;
+    if (q) {
+      const b = BUCKET_MAP[tx.bucketId];
+      const hay = `${tx.note} ${b ? b.shortName : ''} ${(tx.tags || []).join(' ')} ${tx.amount} ${tx.upiRef || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderLedgerGroups(txs) {
+  if (!txs.length) {
+    return `
+      <div class="empty-state">
+        <strong>No matching entries</strong>
+        <span>Try clearing filters or tap <strong>+</strong> to log an expense.</span>
+      </div>
+    `;
+  }
+  const groups = new Map();
+  for (const tx of txs) {
+    if (!groups.has(tx.date)) groups.set(tx.date, []);
+    groups.get(tx.date).push(tx);
+  }
+  return Array.from(groups.entries()).map(([date, list]) => {
+    const daySum = list.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    return `
+      <div class="tx-group">
+        <div class="tx-date-head">
+          <span>${esc(formatDateHeader(date))}</span>
+          <span>${esc(formatINR(daySum))}</span>
+        </div>
+        <div class="tx-list">
+          ${list.map((tx) => {
+            const b = BUCKET_MAP[tx.bucketId];
+            const tagsHtml = (tx.tags || []).slice(0, 3).map((t) => `<span class="tx-tag">${esc(t)}</span>`).join('');
+            return `
+              <button type="button" class="tx-row" data-action="edit-tx" data-id="${esc(tx.id)}">
+                <span class="tx-icon">${icon(bucketIconName(tx.bucketId), 17)}</span>
+                <span class="tx-body">
+                  <span class="tx-title">${esc(tx.note)}</span>
+                  <span class="tx-meta">
+                    <span>${esc(b ? b.shortName : tx.bucketId)}</span>
+                    ${tx.unsorted ? `<span class="dup-badge">Unsorted</span>` : ''}
+                    ${tagsHtml ? `<span class="tx-tags">${tagsHtml}</span>` : ''}
+                  </span>
+                </span>
+                <span class="tx-amount">${esc(formatINR(tx.amount))}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderLog(metrics) {
+  const filtered = getFilteredTransactions(metrics.monthTxs);
+  const filteredTotal = filtered.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const isCustomAllowance = state.allowance !== 15000 && state.allowance !== 20000;
+  const showCustom = ui.customAllowanceOpen || isCustomAllowance;
+  const previewCaps = getBucketCaps(state.allowance, { parentsCoverProtein: Boolean(state.parentsCoverProtein) });
+  const previewRF = getRingFenceTotal(previewCaps);
+  const configured = isSyncConfigured(syncCfg);
+  const syncLabel = !configured
+    ? 'Local-only'
+    : ui.syncStatus === 'synced'
+      ? `Synced · ${formatSyncTime(syncCfg?.lastSyncAt)}`
+      : ui.syncStatus === 'offline'
+        ? 'Offline (will sync)'
+        : 'Ready to sync';
+
+  const filterPills = [
+    `<button type="button" class="pill${ui.filterBucket === 'all' ? ' active' : ''}" data-action="set-bucket-filter" data-bucket="all">All</button>`,
+    ...BUCKETS.map((b) => `
+      <button type="button" class="pill${ui.filterBucket === b.id ? ' active' : ''}" data-action="set-bucket-filter" data-bucket="${esc(b.id)}">${esc(b.shortName)}</button>
+    `),
+  ].join('');
+
+  const activeFiltersHtml = (ui.filterTag || ui.filterBucket !== 'all' || ui.search.trim())
+    ? `
+      <div class="filter-bar">
+        ${ui.filterTag ? `<button type="button" class="active-filter-chip" data-action="clear-tag-filter">${esc(ui.filterTag)} ${icon('x', 12)}</button>` : ''}
+        <span class="muted num" style="font-size:12px;">${filtered.length} shown · ${esc(formatINR(filteredTotal))}</span>
+      </div>
+    `
+    : '';
+
+  return `
+    <section class="view active" data-view="log">
+      ${renderHeader('Log', `${metrics.monthTxs.length} entries · ${formatINR(metrics.totalSpent)}`)}
+
+      ${renderTriageCard(metrics)}
+
+      <div class="search-wrap">
+        ${icon('search', 16)}
+        <input id="log-search" type="search" class="search-input" placeholder="Search notes, tags, UPI ref, or ₹…" value="${esc(ui.search)}" autocomplete="off">
+      </div>
+
+      <div class="pill-scroll" role="group" aria-label="Filter by bucket">
+        ${filterPills}
+      </div>
+
+      ${activeFiltersHtml}
+
+      <div id="ledger-container" class="stack">
+        ${renderLedgerGroups(filtered)}
+      </div>
+
+      <div class="card mt-8" id="settings-card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="card-title">Settings &amp; Sync</div>
+          <button type="button" class="sync-pill" data-action="open-cloud-sheet">
+            <span class="sync-dot ${syncDotClass()}"></span><span>${esc(syncLabel)}</span>
+          </button>
+        </div>
+
+        <div class="settings-row">
+          <div class="row-between">
+            <span class="field-label">Monthly Allowance</span>
+            <span class="muted num" style="font-size:11.5px;">Ring-fence ${esc(formatINR(previewRF))}</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Monthly allowance">
+            <button type="button" class="seg-btn${state.allowance === 15000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="15000">₹15,000</button>
+            <button type="button" class="seg-btn${state.allowance === 20000 && !ui.customAllowanceOpen ? ' active' : ''}" data-action="set-allowance" data-amount="20000">₹20,000</button>
+            <button type="button" class="seg-btn${showCustom ? ' active' : ''}" data-action="open-custom-allowance">Custom</button>
+          </div>
+          ${showCustom ? `
+            <div class="tag-input-row mt-8">
+              <input id="custom-allowance-input" type="number" inputmode="numeric" min="500" step="100" class="input num" placeholder="Enter allowance (₹)" value="${esc(ui.customAllowanceDraft || state.allowance)}">
+              <button type="button" class="btn btn-primary btn-sm" data-action="apply-custom-allowance">Apply</button>
+            </div>
+            <div class="muted num" style="font-size:11.5px;">
+              Parties ${esc(formatINR(previewCaps.parties))} · Campus ${esc(formatINR(previewCaps.campus))} · SDA ${esc(formatINR(previewCaps.sda))} · Wishlist ${esc(formatINR(previewCaps.wishlist))}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Appearance</span>
+          <div class="segmented" role="group" aria-label="Theme preference">
+            <button type="button" class="seg-btn${state.theme === 'auto' ? ' active' : ''}" data-action="set-theme" data-theme="auto">Auto</button>
+            <button type="button" class="seg-btn${state.theme === 'light' ? ' active' : ''}" data-action="set-theme" data-theme="light">Light</button>
+            <button type="button" class="seg-btn${state.theme === 'dark' ? ' active' : ''}" data-action="set-theme" data-theme="dark">Dark</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">UPI &amp; Multi-Device Sync</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('zap', 15)} UPI Catch-Up</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="${configured ? 'cloud-sync-now' : 'open-cloud-sheet'}">${icon(configured ? 'refresh' : 'cloud', 15)} ${configured ? 'Sync Now' : 'Cloud Sync'}</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Backup &amp; Restore</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="export-json">${icon('download', 15)} Export JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="import-json">${icon('upload', 15)} Import JSON</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Data Reset</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="load-sample">${icon('rotate', 15)} Load Sample</button>
+            <button type="button" class="btn btn-danger btn-sm" data-action="clear-all">${icon('trash', 15)} Clear All (₹0)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-muted">
+        <div class="card-title mb-8">Add to iPhone Home Screen</div>
+        <div class="install-steps">
+          <div class="install-step"><span class="install-num">1</span><span>Open Money OS in <strong>Safari</strong> on iPhone.</span></div>
+          <div class="install-step"><span class="install-num">2</span><span>Tap the <strong>Share</strong> icon in the bottom toolbar.</span></div>
+          <div class="install-step"><span class="install-num">3</span><span>Choose <strong>Add to Home Screen</strong> for full-screen offline use.</span></div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function render() {
+  syncDock();
+  const metrics = computeMonthMetrics(state, state.activeMonth);
+  let html = '';
+  if (ui.tab === 'today') html = renderToday(metrics);
+  else if (ui.tab === 'insights') html = renderInsights(metrics);
+  else if (ui.tab === 'goals') html = renderGoals(metrics);
+  else html = renderLog(metrics);
+  viewRoot.innerHTML = html;
+}
+
+// ============================================================================
+// Half-Sheet Modals (Quick-Add / Edit Expense / Wishlist / Sync UPI + Cloud)
+// ============================================================================
+
+function openSheetOverlay() {
+  renderSheet();
+  sheetBackdrop.classList.add('open');
+  sheetBackdrop.setAttribute('aria-hidden', 'false');
+}
+
+function openNewTxSheet(prefill = null) {
+  const preset = typeof prefill === 'string' ? QUICK_PRESETS.find((p) => p.id === prefill) : null;
+  const src = preset || (prefill && typeof prefill === 'object' ? prefill : null);
+  ui.sheet = {
+    type: 'tx',
+    editId: null,
+    amount: src ? src.amount : '',
+    bucketId: src?.bucketId || 'campus',
+    note: src?.note || '',
+    tags: src?.tags ? [...src.tags] : [],
+    date: src?.date || todayISO(),
+    unsorted: Boolean(src?.unsorted),
+    source: src?.source || 'manual',
+    selectedPresetId: preset ? preset.id : null,
+    customTag: '',
+  };
+  openSheetOverlay();
+}
+
+function openEditTxSheet(txId) {
+  const tx = (state.transactions || []).find((t) => t.id === txId);
+  if (!tx) return;
+  ui.sheet = {
+    type: 'tx',
+    editId: tx.id,
+    amount: tx.amount,
+    bucketId: tx.bucketId,
+    note: tx.note,
+    tags: [...(tx.tags || [])],
+    date: tx.date,
+    unsorted: Boolean(tx.unsorted),
+    source: tx.source || 'manual',
+    selectedPresetId: null,
+    customTag: '',
+  };
+  openSheetOverlay();
+}
+
+function openWishlistSheet() {
+  ui.sheet = { type: 'wishlist', name: '', target: '', allocated: '' };
+  openSheetOverlay();
+}
+
+function openUpiSheet(initialText = '', initialMode = 'parse') {
+  let items = [];
+  if (initialText.trim()) {
+    items = deduplicateParsed(parseBankSMSText(initialText), state.transactions).map((it) => ({
+      ...it,
+      selected: !it.isDuplicate,
+    }));
+  }
+  ui.sheet = {
+    type: 'upi',
+    mode: initialMode, // 'parse' | 'shortcut' | 'cloud'
+    rawText: initialText,
+    items,
+    tokenDraft: '',
+    gistIdDraft: '',
+  };
+  openSheetOverlay();
+}
+
+function closeSheet() {
+  ui.sheet = null;
+  sheetBackdrop.classList.remove('open');
+  sheetBackdrop.setAttribute('aria-hidden', 'true');
+}
+
+function renderUpiSheet() {
+  const s = ui.sheet;
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const smsShortcutUrl = `${baseUrl}?sms=[SMS_Text]&auto=0`;
+  const quickShortcutUrl = `${baseUrl}?add=170&bucket=campus&note=Night+Mess&tags=night-mess&auto=1`;
+  const selectedCount = (s.items || []).filter((i) => i.selected).length;
+
+  let bodyHtml = '';
+  let footerHtml = '';
+
+  if (s.mode === 'shortcut') {
+    bodyHtml = `
+      <div class="shortcut-steps">
+        <div class="shortcut-step">
+          <strong>1. Create Personal Automation (iPhone)</strong>
+          <span class="muted">Shortcuts → Automation → <strong>+</strong> → <strong>Message</strong> → Contains <code>SBI</code> or <code>ICICI</code> + <code>debited</code>.</span>
+        </div>
+        <div class="shortcut-step">
+          <strong>2. Action → URL Encode + Open URLs</strong>
+          <span class="muted">Pass <em>Message Content</em> through <strong>URL Encode</strong>, then open this local deep-link:</span>
+          <code class="shortcut-code">${esc(smsShortcutUrl)}</code>
+          <button type="button" class="btn btn-secondary btn-sm mt-8" data-action="copy-text" data-text="${esc(smsShortcutUrl)}">${icon('copy', 14)} Copy SMS Deep-Link</button>
+        </div>
+        <div class="shortcut-step">
+          <strong>3. Optional: 1-Tap Back-Tap Quick Log</strong>
+          <span class="muted">Direct log link (skips SMS parsing):</span>
+          <code class="shortcut-code">${esc(quickShortcutUrl)}</code>
+          <button type="button" class="btn btn-secondary btn-sm mt-8" data-action="copy-text" data-text="${esc(quickShortcutUrl)}">${icon('copy', 14)} Copy Quick-Add Link</button>
+        </div>
+      </div>
+    `;
+  } else if (s.mode === 'cloud') {
+    const cfg = getSyncConfig();
+    const configured = isSyncConfigured(cfg);
+    if (configured) {
+      let pairUrl = '';
+      try {
+        pairUrl = buildDevicePairURL(baseUrl, cfg);
+      } catch {
+        pairUrl = '';
+      }
+      bodyHtml = `
+        <div class="sync-box">
+          <div class="row-between">
+            <span class="row" style="font-weight:650;font-size:13.5px;">
+              <span class="sync-dot ${syncDotClass()}"></span>
+              <span>Private GitHub Gist Connected</span>
+            </span>
+            <span class="muted num" style="font-size:11.5px;">${esc(formatSyncTime(cfg.lastSyncAt))}</span>
+          </div>
+          <div class="muted" style="font-size:12px;">Gist ID: <code style="font-size:11px;">${esc(cfg.gistId.slice(0, 12))}…</code> · Merges iPhone &amp; Mac offline edits automatically.</div>
+          ${ui.syncError ? `<div class="terracotta" style="font-size:12px;">${esc(ui.syncError)}</div>` : ''}
+          <button type="button" class="btn btn-primary btn-sm btn-block" data-action="cloud-sync-now"${ui.syncBusy ? ' disabled' : ''}>
+            ${icon('refresh', 14)} ${ui.syncBusy ? 'Syncing…' : 'Sync Now'}
+          </button>
+        </div>
+        ${pairUrl ? `
+          <div class="sync-box">
+            <strong style="font-size:13px;">Pair Another Device (1 Tap)</strong>
+            <span class="muted" style="font-size:11.5px;">Open this private link on your other iPhone/Mac to connect instantly. Never share publicly.</span>
+            <code class="pair-link-box">${esc(pairUrl)}</code>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(pairUrl)}">${icon('link', 14)} Copy Pair Link</button>
+          </div>
+        ` : ''}
+        <button type="button" class="btn btn-danger btn-sm btn-block" data-action="cloud-disconnect">Disconnect Cloud Sync</button>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="sync-box">
+          <strong style="font-size:13.5px;">₹0 Multi-Device Sync (Private GitHub Gist)</strong>
+          <span class="muted" style="font-size:12px;line-height:1.4;">Works offline-first with CRDT-lite merge across iPhone, Mac &amp; Laptop. Your token stays strictly inside <code>money_os_sync_cfg_v1</code> — never inside JSON backups.</span>
+          <div class="field mt-8">
+            <label class="field-label" for="sync-token-input">GitHub Token (gist scope)</label>
+            <input id="sync-token-input" type="password" class="input" placeholder="ghp_... or github_pat_..." value="${esc(s.tokenDraft)}" autocomplete="off">
+          </div>
+          <div class="field">
+            <label class="field-label" for="sync-gist-input">Existing Gist ID (optional)</label>
+            <input id="sync-gist-input" type="text" class="input" placeholder="Leave blank to create a private gist" value="${esc(s.gistIdDraft)}" autocomplete="off">
+          </div>
+          ${ui.syncError ? `<div class="terracotta" style="font-size:12px;">${esc(ui.syncError)}</div>` : ''}
+          <button type="button" class="btn btn-primary btn-sm btn-block" data-action="cloud-connect"${ui.syncBusy ? ' disabled' : ''}>
+            ${icon('cloud', 14)} ${ui.syncBusy ? 'Connecting…' : 'Create / Connect & Sync'}
+          </button>
+        </div>
+      `;
+    }
+  } else {
+    bodyHtml = `
+      <div class="field">
+        <span class="field-label">Paste SBI / ICICI Debit SMS (100% On-Device)</span>
+        <textarea id="upi-raw-input" class="upi-textarea" placeholder="Paste SBI / ICICI debit SMS messages here (blank line separated or YYYY-MM-DD | SMS)…">${esc(s.rawText)}</textarea>
+      </div>
+      <div class="grid-3">
+        <button type="button" class="btn btn-primary btn-sm" data-action="upi-parse">Parse SMS</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="upi-sample">Try Sample</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="upi-csv-open">${icon('file-text', 14)} CSV</button>
+      </div>
+      ${s.items.length ? `
+        <div class="field">
+          <div class="row-between">
+            <span class="field-label">Preview (${s.items.length} debits found)</span>
+            <span class="muted num" style="font-size:11.5px;">${selectedCount} selected</span>
+          </div>
+          <div class="upi-preview-list">
+            ${s.items.map((item, idx) => {
+              const bankCls = item.bank === 'SBI' ? 'is-sbi' : item.bank === 'ICICI' ? 'is-icici' : 'is-upi';
+              return `
+                <div class="upi-item${item.isDuplicate ? ' is-dup' : ''}">
+                  <div class="upi-item-top">
+                    <input type="checkbox" data-action="upi-toggle-item" data-idx="${idx}"${item.selected ? ' checked' : ''} aria-label="Select ${esc(item.note)}" style="width:18px;height:18px;margin-top:2px;flex-shrink:0;accent-color:var(--sage);">
+                    <div style="flex:1;min-width:0;">
+                      <div class="row-between" style="gap:6px;">
+                        <span style="font-size:13.5px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.note)}</span>
+                        <span class="num" style="font-size:13.5px;font-weight:700;flex-shrink:0;">${esc(formatINR(item.amount))}</span>
+                      </div>
+                      <div class="row" style="flex-wrap:wrap;gap:5px;margin-top:3px;">
+                        <span class="bank-badge ${bankCls}">${esc(item.bank)}</span>
+                        <span class="muted num" style="font-size:11px;">${esc(item.date)}</span>
+                        ${item.upiRef ? `<span class="muted num" style="font-size:10.5px;">Ref ${esc(item.upiRef.slice(-6))}</span>` : ''}
+                        ${item.yuluTopUp ? `<span class="status-pill is-sage" style="padding:1px 6px;font-size:10px;">+Yulu Wallet</span>` : ''}
+                        ${item.isDuplicate ? `<span class="dup-badge">${esc(item.dupReason || 'Duplicate')}</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <select class="select" data-action="upi-item-bucket" data-idx="${idx}" style="min-height:36px;padding:6px 32px 6px 10px;font-size:12.5px;">
+                    ${BUCKETS.map((b) => `<option value="${esc(b.id)}"${item.bucketId === b.id ? ' selected' : ''}>${esc(b.shortName)}</option>`).join('')}
+                  </select>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : `<div class="muted" style="font-size:12px;text-align:center;padding:8px 4px;">OTPs, credits, refunds &amp; failed alerts are automatically skipped.</div>`}
+    `;
+
+    if (s.items.length) {
+      footerHtml = `<div class="sheet-footer"><button type="button" class="btn btn-primary btn-block" data-action="upi-import"${selectedCount === 0 ? ' disabled' : ''}>Import ${selectedCount} Selected ${selectedCount === 1 ? 'Debit' : 'Debits'}</button></div>`;
+    }
+  }
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+      <h2 id="sheet-title" class="sheet-title">Sync &amp; Catch-Up</h2>
+      <span style="width:52px;"></span>
+    </div>
+    <div class="sheet-body">
+      <div class="segmented" role="tablist" aria-label="Sync mode">
+        <button type="button" class="seg-btn${s.mode === 'parse' ? ' active' : ''}" data-action="upi-mode" data-mode="parse">UPI SMS</button>
+        <button type="button" class="seg-btn${s.mode === 'shortcut' ? ' active' : ''}" data-action="upi-mode" data-mode="shortcut">Shortcuts</button>
+        <button type="button" class="seg-btn${s.mode === 'cloud' ? ' active' : ''}" data-action="upi-mode" data-mode="cloud">Cloud Sync</button>
+      </div>
+      ${bodyHtml}
+    </div>
+    ${footerHtml}
+  `;
+}
+
+function renderSheet() {
+  if (!ui.sheet) {
+    sheetEl.innerHTML = '';
+    return;
+  }
+
+  if (ui.sheet.type === 'upi') {
+    renderUpiSheet();
+    return;
+  }
+
+  if (ui.sheet.type === 'wishlist') {
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Cancel</button>
+        <h2 id="sheet-title" class="sheet-title">Add Wishlist Item</h2>
+        <button type="button" class="sheet-header-btn primary" data-action="save-wishlist">Save</button>
+      </div>
+      <div class="sheet-body">
+        <div class="field">
+          <label class="field-label" for="wl-name">Item Name</label>
+          <input id="wl-name" type="text" class="input" placeholder="e.g. Mechanical Keyboard" value="${esc(ui.sheet.name)}" autocomplete="off">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label" for="wl-target">Target Price (₹)</label>
+            <input id="wl-target" type="number" inputmode="numeric" min="1" class="input num" placeholder="5000" value="${esc(ui.sheet.target)}">
+          </div>
+          <div class="field">
+            <label class="field-label" for="wl-allocated">Already Saved (₹)</label>
+            <input id="wl-allocated" type="number" inputmode="numeric" min="0" class="input num" placeholder="0" value="${esc(ui.sheet.allocated)}">
+          </div>
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button type="button" class="btn btn-primary btn-block" data-action="save-wishlist">Add to Wishlist</button>
+      </div>
+    `;
+    return;
+  }
+
+  const s = ui.sheet;
+  const isEdit = Boolean(s.editId);
+  const amtNum = Math.round(Number(s.amount) || 0);
+  const ctaLabel = isEdit ? `Update ${amtNum > 0 ? formatINR(amtNum) : 'Expense'}` : `Log ${amtNum > 0 ? formatINR(amtNum) : 'Expense'}`;
+
+  const presetsHtml = QUICK_PRESETS.map((p) => `
+    <button type="button" class="preset-chip${s.selectedPresetId === p.id ? ' selected' : ''}" data-action="sheet-preset" data-preset="${esc(p.id)}">
+      <span class="preset-chip-name">${esc(p.label)}</span>
+      <span class="preset-chip-price">${esc(formatINR(p.amount))}</span>
+    </button>
+  `).join('');
+
+  const bucketsHtml = BUCKETS.map((b) => `
+    <button type="button" class="bucket-chip${s.bucketId === b.id ? ' active' : ''}" data-action="sheet-bucket" data-bucket="${esc(b.id)}">
+      ${icon(bucketIconName(b.id), 14)}
+      <span>${esc(b.shortName)}</span>
+    </button>
+  `).join('');
+
+  const mergedTags = [...SMART_TAGS];
+  for (const t of s.tags) {
+    if (!mergedTags.includes(t)) mergedTags.unshift(t);
+  }
+  const tagsHtml = mergedTags.slice(0, 22).map((t) => {
+    const active = s.tags.includes(t);
+    return `<button type="button" class="tag-chip${active ? ' active' : ''}" data-action="sheet-toggle-tag" data-tag="${esc(t)}">${esc(t)}</button>`;
+  }).join('');
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Cancel</button>
+      <h2 id="sheet-title" class="sheet-title">${isEdit ? 'Edit Expense' : 'Quick Log'}</h2>
+      <button type="button" class="sheet-header-btn primary" data-action="save-tx">Save</button>
+    </div>
+    <div class="sheet-body">
+      ${!isEdit ? `
+        <div class="field">
+          <span class="field-label">2-Tap IITD Presets</span>
+          <div class="preset-grid">${presetsHtml}</div>
+        </div>
+      ` : ''}
+
+      <div class="field">
+        <span class="field-label">Amount</span>
+        <div class="amount-stepper">
+          <button type="button" class="stepper-btn" data-action="sheet-step" data-delta="-50">−50</button>
+          <div class="amount-input-wrap">
+            <span class="amount-input-cur">₹</span>
+            <input id="tx-amount" type="number" inputmode="numeric" min="1" step="1" class="amount-input" placeholder="0" value="${esc(s.amount)}" style="${amountInputStyle(s.amount)}">
+          </div>
+          <button type="button" class="stepper-btn" data-action="sheet-step" data-delta="50">+50</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">Bucket</span>
+        <div class="chip-wrap">${bucketsHtml}</div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="tx-note">Note</label>
+        <input id="tx-note" type="text" class="input" placeholder="e.g. Night Mess paneer roll" value="${esc(s.note)}" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="field-label">Smart Tags</span>
+        <div class="chip-wrap">${tagsHtml}</div>
+        <div class="tag-input-row mt-8">
+          <input id="tx-custom-tag" type="text" class="input" placeholder="Custom tag (e.g. exam-week)" value="${esc(s.customTag)}" autocomplete="off">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="sheet-add-tag">${icon('plus', 15)} Add</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="tx-date">Date</label>
+        <input id="tx-date" type="date" class="input num" value="${esc(s.date)}">
+      </div>
+    </div>
+    <div class="sheet-footer">
+      <button type="button" id="sheet-cta-btn" class="btn btn-primary btn-block" data-action="save-tx">${esc(ctaLabel)}</button>
+      ${isEdit ? `<button type="button" class="btn btn-danger btn-block btn-sm" data-action="delete-tx">${icon('trash', 15)} Delete Expense</button>` : ''}
+    </div>
+  `;
+}
+
+// ============================================================================
+// Mutations & Helpers
+// ============================================================================
+
+function syncKeypadTrayLive() {
+  const slider = document.getElementById('kp-amt-slider');
+  const amtInput = document.getElementById('kp-custom-amt');
+  if (slider) slider.value = String(Math.min(1500, Math.max(0, ui.kpTrayTotal)));
+  if (amtInput && document.activeElement !== amtInput) {
+    amtInput.value = ui.kpTrayTotal > 0 ? String(ui.kpTrayTotal) : '';
+  }
+  const box = document.getElementById('kp-tray-box');
+  if (!box) return;
+  const section = getActiveKeypadSection();
+  if (ui.kpTrayTotal <= 0) {
+    box.className = '';
+    box.innerHTML = section.mode === 'brackets'
+      ? `<div class="muted" style="font-size:11.5px;text-align:center;margin-top:2px;">Stack <strong>+₹50/+₹20/+₹10</strong>, slide an amount, or toggle <strong>Dump?</strong></div>`
+      : '';
+    return;
+  }
+  const metaText = ui.kpUnsorted
+    ? 'Goes to Nightly Sort Queue'
+    : (ui.kpTrayParts.length > 1
+      ? ui.kpTrayParts.map((p) => `₹${p}`).join(' + ')
+      : (BUCKET_MAP[section.bucketId]?.shortName || ''));
+  box.className = 'kp-tray';
+  box.innerHTML = `
+    <div style="min-width:0;">
+      <div class="kp-tray-amount" id="kp-tray-amt">${esc(ui.kpUnsorted ? 'Unsorted' : section.label)} · ${esc(formatINR(ui.kpTrayTotal))}</div>
+      <div class="kp-tray-meta" id="kp-tray-meta">${esc(metaText)}</div>
+    </div>
+    <div class="kp-tray-actions">
+      <button type="button" class="btn btn-ghost btn-sm" data-action="kp-tray-clear">Clear</button>
+      <button type="button" class="btn btn-primary btn-sm" id="kp-tray-log-btn" data-action="kp-tray-log">Log ${esc(formatINR(ui.kpTrayTotal))}</button>
+    </div>
+  `;
+}
+
+function addCustomTagToSheet() {
+  if (!ui.sheet || ui.sheet.type !== 'tx') return;
+  const input = document.getElementById('tx-custom-tag');
+  const raw = input ? input.value : ui.sheet.customTag;
+  const norm = normalizeTag(raw);
+  if (!norm) return;
+  if (!ui.sheet.tags.includes(norm)) ui.sheet.tags.push(norm);
+  ui.sheet.customTag = '';
+  renderSheet();
+}
+
+function saveTxFromSheet() {
+  if (!ui.sheet || ui.sheet.type !== 'tx') return;
+  const s = ui.sheet;
+  const amount = Math.round(Number(s.amount) || 0);
+  if (amount <= 0) {
+    showToast('Enter an amount greater than ₹0');
+    const el = document.getElementById('tx-amount');
+    if (el) el.focus();
+    return;
+  }
+  if (s.customTag && s.customTag.trim()) {
+    const norm = normalizeTag(s.customTag);
+    if (norm && !s.tags.includes(norm)) s.tags.push(norm);
+  }
+  const prevSnapshot = cloneState(state);
+  const bucket = BUCKET_MAP[s.bucketId] || BUCKET_MAP.campus;
+  const note = String(s.note || '').trim() || bucket.shortName;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(s.date) ? s.date : todayISO();
+
+  if (s.editId) {
+    commitState(updateTransaction(state, s.editId, { amount, bucketId: bucket.id, note, tags: s.tags, date }));
+    closeSheet();
+    render();
+    showToast(`Updated ${note} · ${formatINR(amount)}`);
+  } else {
+    commitState(addTransaction(state, { amount, bucketId: bucket.id, note, tags: s.tags, date, unsorted: s.unsorted, source: s.source || 'manual' }));
+    closeSheet();
+    render();
+    showToast(`Logged ${note} · ${formatINR(amount)}`, () => {
+      commitState(prevSnapshot);
+      render();
+      showToast('Entry undone');
+    });
+  }
+}
+
+function saveWishlistFromSheet() {
+  if (!ui.sheet || ui.sheet.type !== 'wishlist') return;
+  const name = String(ui.sheet.name || '').trim();
+  const target = Math.round(Number(ui.sheet.target) || 0);
+  const allocated = Math.max(0, Math.round(Number(ui.sheet.allocated) || 0));
+  if (!name || target <= 0) {
+    showToast('Enter an item name and target price');
+    return;
+  }
+  commitState({
+    ...state,
+    wishlistItems: [
+      { id: makeId('wl'), name, target, allocated: Math.min(allocated, target), bought: false, updatedAt: new Date().toISOString() },
+      ...state.wishlistItems,
+    ],
+  });
+  closeSheet();
+  render();
+  showToast(`Added ${name}`);
+}
+
+function importParsedUpiItems(items) {
+  const chosen = (items || []).filter((it) => it && it.amount > 0);
+  if (!chosen.length) return 0;
+  let next = state;
+  for (const item of chosen) {
+    if (item.yuluTopUp && item.bucketId === 'commute') {
+      next = topUpYuluWallet(next, item.amount, item.date, {
+        note: item.note || 'Yulu Wallet Top-Up',
+        tags: item.tags || ['#yulu', '#commute', '#upi'],
+        upiRef: item.upiRef || null,
+        source: item.source || 'upi-sms',
+      });
+    } else {
+      next = addTransaction(next, {
+        amount: item.amount,
+        bucketId: item.bucketId,
+        note: item.note || item.merchant || 'UPI Payment',
+        tags: item.tags || ['#upi'],
+        date: item.date,
+        upiRef: item.upiRef || null,
+        source: item.source || 'upi-sms',
+      });
+    }
+  }
+  commitState(next);
+  return chosen.length;
+}
+
+function copyToClipboard(text, successMsg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(successMsg),
+      () => showToast('Copy blocked — select text manually')
+    );
+  } else {
+    showToast('Copy unavailable in this browser');
+  }
+}
+
+function applyParentsCoverProteinToggle() {
+  const nextFlag = !state.parentsCoverProtein;
+  const mk = state.activeMonth;
+  const ensured = ensureMonth(state, mk);
+  const rf = ensured.ringFence[mk];
+  const nextCaps = getBucketCaps(ensured.allowance, { parentsCoverProtein: nextFlag });
+
+  let wishlistPool = ensured.wishlistPool || 0;
+  let bufferBalance = ensured.bufferBalance || 0;
+  const nextRF = { ...rf, credited: { ...rf.credited } };
+
+  // Track exact clamped applied delta so round-trip toggling has zero drift
+  if (rf.wishlist) {
+    const prevCredited = rf.credited.wishlist || 0;
+    const delta = nextCaps.wishlist - prevCredited;
+    const nextPool = Math.max(0, wishlistPool + delta);
+    const applied = nextPool - wishlistPool;
+    wishlistPool = nextPool;
+    nextRF.credited.wishlist = prevCredited + applied;
+  }
+  if (rf.buffer) {
+    const prevCredited = rf.credited.buffer || 0;
+    const delta = nextCaps.buffer - prevCredited;
+    const nextBuf = Math.max(0, bufferBalance + delta);
+    const applied = nextBuf - bufferBalance;
+    bufferBalance = nextBuf;
+    nextRF.credited.buffer = prevCredited + applied;
+  }
+
+  commitState({
+    ...ensured,
+    parentsCoverProtein: nextFlag,
+    wishlistPool,
+    bufferBalance,
+    ringFence: { ...ensured.ringFence, [mk]: nextRF },
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+// ============================================================================
+// Event Delegation
+// ============================================================================
+
+document.addEventListener('click', async (e) => {
+  const tabBtn = e.target.closest('.tab-btn[data-tab]');
+  if (tabBtn) {
+    ui.tab = tabBtn.dataset.tab;
+    render();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    return;
+  }
+
+  if (e.target.closest('#fab-add')) {
+    openNewTxSheet();
+    return;
+  }
+
+  if (e.target === sheetBackdrop) {
+    closeSheet();
+    return;
+  }
+
+  const dayGroup = e.target.closest('[data-chart-day]');
+  if (dayGroup) {
+    ui.activeDayIdx = Number(dayGroup.dataset.chartDay);
+    render();
+    return;
+  }
+  const weekGroup = e.target.closest('[data-chart-week]');
+  if (weekGroup) {
+    ui.activeWeekIdx = Number(weekGroup.dataset.chartWeek);
+    render();
+    return;
+  }
+
+  const tagBar = e.target.closest('[data-filter-tag]');
+  if (tagBar) {
+    ui.filterTag = normalizeTag(tagBar.dataset.filterTag);
+    ui.tab = 'log';
+    render();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    return;
+  }
+
+  const actionEl = e.target.closest('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.dataset.action;
+
+  switch (action) {
+    case 'toast-undo': {
+      const fn = ui.lastUndo;
+      ui.lastUndo = null;
+      if (ui.toastTimer) clearTimeout(ui.toastTimer);
+      toastWrap.innerHTML = '';
+      if (fn) fn();
+      break;
+    }
+
+    case 'prev-month': {
+      ui.activeDayIdx = -1;
+      ui.activeWeekIdx = -1;
+      commitState({ ...state, activeMonth: prevMonthKey(state.activeMonth) });
+      render();
+      break;
+    }
+
+    case 'next-month': {
+      ui.activeDayIdx = -1;
+      ui.activeWeekIdx = -1;
+      commitState({ ...state, activeMonth: nextMonthKey(state.activeMonth) });
+      render();
+      break;
+    }
+
+    case 'jump-allowance': {
+      ui.tab = 'log';
+      render();
+      requestAnimationFrame(() => {
+        const card = document.getElementById('settings-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      break;
+    }
+
+    case 'goto-log':
+      ui.tab = 'log';
+      render();
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      break;
+
+    case 'goto-triage':
+      ui.tab = 'log';
+      render();
+      requestAnimationFrame(() => {
+        const card = document.getElementById('triage-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      break;
+
+    case 'open-upi-sheet':
+      openUpiSheet('', 'parse');
+      break;
+
+    case 'open-cloud-sheet':
+      openUpiSheet('', 'cloud');
+      break;
+
+    case 'start-fresh': {
+      const prev = cloneState(state);
+      commitState(createEmptyState(state.allowance));
+      render();
+      showToast('Started fresh at ₹0', () => {
+        commitState(prev);
+        render();
+        showToast('Sample data restored');
+      });
+      break;
+    }
+
+    // --- Keypad Controls ---
+    case 'kp-tab': {
+      ui.kpSection = actionEl.dataset.section || 'nightmess';
+      ui.kpTrayTotal = 0;
+      ui.kpTrayParts = [];
+      render();
+      break;
+    }
+
+    case 'kp-bracket': {
+      const amt = Math.round(Number(actionEl.dataset.amount) || 0);
+      if (amt <= 0) return;
+      ui.kpTrayTotal += amt;
+      ui.kpTrayParts.push(amt);
+      render();
+      break;
+    }
+
+    case 'kp-toggle-unsorted': {
+      ui.kpUnsorted = !ui.kpUnsorted;
+      render();
+      break;
+    }
+
+    case 'kp-tray-clear': {
+      ui.kpTrayTotal = 0;
+      ui.kpTrayParts = [];
+      ui.kpCustomTag = '';
+      ui.kpUnsorted = false;
+      render();
+      break;
+    }
+
+    case 'kp-tray-log': {
+      if (ui.kpTrayTotal <= 0) return;
+      const section = getActiveKeypadSection();
+      const total = ui.kpTrayTotal;
+      const prev = cloneState(state);
+      const rawExtra = ui.kpCustomTag.trim();
+      const tags = ui.kpUnsorted ? ['#unsorted'] : [...(section.tags || [])];
+      let note = ui.kpUnsorted ? `Random ${formatINR(total)}` : (section.note || section.label);
+
+      if (rawExtra) {
+        if (rawExtra.startsWith('#')) {
+          const norm = normalizeTag(rawExtra);
+          if (norm && !tags.includes(norm)) tags.push(norm);
+        } else {
+          note = rawExtra;
+        }
+      }
+
+      commitState(addTransaction(state, {
+        amount: total,
+        bucketId: section.bucketId,
+        note,
+        tags,
+        date: todayISO(),
+        unsorted: ui.kpUnsorted,
+      }));
+      const wasUnsorted = ui.kpUnsorted;
+      ui.kpTrayTotal = 0;
+      ui.kpTrayParts = [];
+      ui.kpCustomTag = '';
+      ui.kpUnsorted = false;
+      render();
+      showToast(wasUnsorted ? `Dumped ${formatINR(total)} to Nightly Sort` : `Logged ${note} · ${formatINR(total)}`, () => {
+        commitState(prev);
+        render();
+        showToast('Entry undone');
+      });
+      break;
+    }
+
+    case 'kp-item': {
+      const sec = KEYPAD_SECTIONS.find((s) => s.id === actionEl.dataset.section);
+      const item = sec?.items?.find((it) => it.id === actionEl.dataset.item);
+      if (!item) return;
+      const prev = cloneState(state);
+      if (item.yuluRide) {
+        commitState(logYuluRide(state, item.yuluRide));
+        render();
+        showToast(`Yulu ride −${formatINR(item.yuluRide)} (wallet only)`, () => {
+          commitState(prev);
+          render();
+        });
+      } else if (item.yuluTopUp) {
+        commitState(topUpYuluWallet(state, item.yuluTopUp, todayISO(), {
+          note: item.note,
+          tags: [...(item.tags || ['#yulu', '#commute'])],
+        }));
+        render();
+        showToast(`Yulu topped up ${formatINR(item.yuluTopUp)}`, () => {
+          commitState(prev);
+          render();
+        });
+      } else {
+        const extraTags = [...(item.tags || [])];
+        if (ui.kpCustomTag.trim().startsWith('#')) {
+          const norm = normalizeTag(ui.kpCustomTag);
+          if (norm && !extraTags.includes(norm)) extraTags.push(norm);
+        }
+        commitState(addTransaction(state, {
+          amount: item.amount,
+          bucketId: item.bucketId,
+          note: item.note || item.label,
+          tags: extraTags,
+          date: todayISO(),
+          unsorted: ui.kpUnsorted,
+        }));
+        ui.kpCustomTag = '';
+        ui.kpUnsorted = false;
+        render();
+        showToast(`Logged ${item.label} · ${formatINR(item.amount)}`, () => {
+          commitState(prev);
+          render();
+          showToast('Entry undone');
+        });
+      }
+      break;
+    }
+
+    case 'yulu-topup': {
+      const amt = Math.round(Number(actionEl.dataset.amount) || 500);
+      const prev = cloneState(state);
+      commitState(topUpYuluWallet(state, amt, todayISO()));
+      render();
+      showToast(`Yulu topped up ${formatINR(amt)}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'yulu-ride': {
+      const fare = Math.round(Number(actionEl.dataset.fare) || 20);
+      if ((state.yuluWallet?.balance || 0) <= 0) {
+        showToast('Yulu wallet is ₹0 — top up first');
+        return;
+      }
+      const prev = cloneState(state);
+      commitState(logYuluRide(state, fare));
+      render();
+      showToast(`Yulu ride −${formatINR(fare)} (wallet only)`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    // --- Nightly Sort Queue (Triage) ---
+    case 'triage-bucket': {
+      const id = actionEl.dataset.id;
+      const tx = (state.transactions || []).find((t) => t.id === id);
+      if (!tx) return;
+      const draft = getTriageDraft(tx);
+      draft.bucketId = actionEl.dataset.bucket;
+      render();
+      break;
+    }
+
+    case 'triage-save': {
+      const id = actionEl.dataset.id;
+      const tx = (state.transactions || []).find((t) => t.id === id);
+      if (!tx) return;
+      const draft = getTriageDraft(tx);
+      const prev = cloneState(state);
+      const tags = (tx.tags || []).filter((t) => normalizeTag(t) !== '#unsorted');
+      let note = draft.note || tx.note;
+      const extra = (draft.tagText || '').trim();
+      if (extra) {
+        if (extra.startsWith('#')) {
+          const norm = normalizeTag(extra);
+          if (norm && !tags.includes(norm)) tags.push(norm);
+        } else {
+          note = extra;
+        }
+      }
+      commitState(sortTransaction(state, id, { bucketId: draft.bucketId, note, tags }));
+      delete ui.triageDrafts[id];
+      render();
+      showToast(`Sorted to ${BUCKET_MAP[draft.bucketId]?.shortName || draft.bucketId}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'open-new-tx':
+      openNewTxSheet();
+      break;
+
+    case 'edit-tx':
+      openEditTxSheet(actionEl.dataset.id);
+      break;
+
+    case 'toggle-rf': {
+      const bucketId = actionEl.dataset.bucket;
+      if (bucketId === 'protein' && state.parentsCoverProtein) return;
+      const wasChecked = Boolean(state.ringFence?.[state.activeMonth]?.[bucketId]);
+      commitState(toggleRingFence(state, state.activeMonth, bucketId));
+      render();
+      if (bucketId === 'wishlist') showToast(!wasChecked ? 'Locked & credited to Wishlist Pool' : 'Unlocked from Wishlist Pool');
+      else if (bucketId === 'buffer') showToast(!wasChecked ? 'Locked & credited to Buffer' : 'Unlocked from Buffer');
+      else showToast(!wasChecked ? 'Protein confirmed' : 'Protein unchecked');
+      break;
+    }
+
+    case 'toggle-invest-step': {
+      const stepKey = actionEl.dataset.step;
+      commitState(toggleInvestingStep(state, stepKey));
+      render();
+      break;
+    }
+
+    case 'chart-mode':
+      ui.chartMode = actionEl.dataset.mode === 'weekly' ? 'weekly' : 'daily';
+      render();
+      break;
+
+    case 'filter-bucket-go':
+      ui.filterBucket = actionEl.dataset.bucket || 'all';
+      ui.tab = 'log';
+      render();
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      break;
+
+    case 'set-bucket-filter':
+      ui.filterBucket = actionEl.dataset.bucket || 'all';
+      render();
+      break;
+
+    case 'clear-tag-filter':
+      ui.filterTag = null;
+      render();
+      break;
+
+    case 'perform-rollover': {
+      const res = performMonthEndRollover(state, state.activeMonth);
+      commitState(res.state);
+      ui.activeDayIdx = -1;
+      ui.activeWeekIdx = -1;
+      render();
+      showToast(`Rolled ${formatINR(res.rolloverAmount)} into Wishlist · ${formatMonthLabel(res.state.activeMonth)}`);
+      break;
+    }
+
+    case 'open-new-wishlist':
+      openWishlistSheet();
+      break;
+
+    case 'wl-fund': {
+      const id = actionEl.dataset.id;
+      const item = state.wishlistItems.find((w) => w.id === id);
+      if (!item || item.bought) return;
+      const need = Math.max(0, item.target - item.allocated);
+      if (need === 0) return;
+      if (state.wishlistPool <= 0) {
+        showToast('Wishlist Pool is ₹0 — lock Ring-Fence or rollover first');
+        return;
+      }
+      const addAmt = Math.min(500, need, state.wishlistPool);
+      commitState({
+        ...state,
+        wishlistPool: state.wishlistPool - addAmt,
+        wishlistItems: state.wishlistItems.map((w) => w.id === id ? { ...w, allocated: w.allocated + addAmt, updatedAt: new Date().toISOString() } : w),
+      });
+      render();
+      showToast(`Funded ${item.name} +${formatINR(addAmt)}`);
+      break;
+    }
+
+    case 'wl-toggle-bought': {
+      const id = actionEl.dataset.id;
+      commitState({
+        ...state,
+        wishlistItems: state.wishlistItems.map((w) => w.id === id ? { ...w, bought: !w.bought, updatedAt: new Date().toISOString() } : w),
+      });
+      render();
+      break;
+    }
+
+    case 'wl-delete': {
+      const id = actionEl.dataset.id;
+      const prev = cloneState(state);
+      const item = state.wishlistItems.find((w) => w.id === id);
+      commitState({ ...state, wishlistItems: state.wishlistItems.filter((w) => w.id !== id) });
+      render();
+      showToast(`Removed ${item ? item.name : 'item'}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'toggle-parents-protein': {
+      applyParentsCoverProteinToggle();
+      render();
+      showToast(state.parentsCoverProtein ? 'Protein shifted 60% Wishlist / 40% Buffer' : 'Protein returned to allowance');
+      break;
+    }
+
+    case 'pa-toggle-form':
+      ui.parentFormOpen = !ui.parentFormOpen;
+      render();
+      break;
+
+    case 'pa-cycle':
+      commitState(cycleParentAskStatus(state, actionEl.dataset.id));
+      render();
+      break;
+
+    case 'pa-delete': {
+      const prev = cloneState(state);
+      commitState(deleteParentAskItem(state, actionEl.dataset.id));
+      render();
+      showToast('Removed parent item', () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'pa-copy-whatsapp':
+      copyToClipboard(formatParentsWhatsAppList(state.parentAskItems), 'WhatsApp list copied');
+      break;
+
+    case 'sub-toggle-form':
+      ui.subFormOpen = !ui.subFormOpen;
+      render();
+      break;
+
+    case 'sub-log': {
+      const prev = cloneState(state);
+      const sub = (state.subscriptions || []).find((s) => s.id === actionEl.dataset.id);
+      if (!sub) return;
+      const today = todayISO();
+      const dateForMonth = today.slice(0, 7) === state.activeMonth ? today : `${state.activeMonth}-${String(Math.min(28, sub.billingDay)).padStart(2, '0')}`;
+      commitState(logSubscriptionExpense(state, sub.id, dateForMonth));
+      render();
+      showToast(`Logged ${sub.name} · ${formatINR(sub.amount)}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'sub-delete': {
+      const prev = cloneState(state);
+      commitState(deleteSubscription(state, actionEl.dataset.id));
+      render();
+      showToast('Subscription removed', () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'adjust-buffer': {
+      const delta = Number(actionEl.dataset.delta) || 0;
+      commitState({ ...state, bufferBalance: Math.max(0, (state.bufferBalance || 0) + delta), updatedAt: new Date().toISOString() });
+      render();
+      showToast(`Buffer ${delta >= 0 ? '+' : '−'}${formatINR(Math.abs(delta))}`);
+      break;
+    }
+
+    case 'adjust-sip': {
+      const delta = Number(actionEl.dataset.delta) || 0;
+      commitState({ ...state, sipBalance: Math.max(0, (state.sipBalance || 0) + delta), updatedAt: new Date().toISOString() });
+      render();
+      showToast(`SIP ${delta >= 0 ? '+' : '−'}${formatINR(Math.abs(delta))}`);
+      break;
+    }
+
+    case 'set-allowance': {
+      const amt = Math.round(Number(actionEl.dataset.amount) || 20000);
+      ui.customAllowanceOpen = false;
+      ui.customAllowanceDraft = '';
+      commitState({ ...state, allowance: amt, updatedAt: new Date().toISOString() });
+      render();
+      showToast(`Allowance set to ${formatINR(amt)}`);
+      break;
+    }
+
+    case 'open-custom-allowance': {
+      ui.customAllowanceOpen = true;
+      ui.customAllowanceDraft = String(state.allowance);
+      render();
+      const input = document.getElementById('custom-allowance-input');
+      if (input) input.focus();
+      break;
+    }
+
+    case 'apply-custom-allowance': {
+      const input = document.getElementById('custom-allowance-input');
+      const val = Math.round(Number(input ? input.value : ui.customAllowanceDraft) || 0);
+      if (val < 500) {
+        showToast('Enter at least ₹500');
+        return;
+      }
+      ui.customAllowanceOpen = val !== 15000 && val !== 20000;
+      ui.customAllowanceDraft = String(val);
+      commitState({ ...state, allowance: val, updatedAt: new Date().toISOString() });
+      render();
+      showToast(`Allowance set to ${formatINR(val)}`);
+      break;
+    }
+
+    case 'set-theme':
+      commitState({ ...state, theme: actionEl.dataset.theme || 'auto', updatedAt: new Date().toISOString() });
+      render();
+      break;
+
+    case 'export-json':
+      try {
+        downloadBackup(state);
+        showToast('JSON backup exported');
+      } catch {
+        showToast('Export failed');
+      }
+      break;
+
+    case 'import-json':
+      importInput.value = '';
+      importInput.click();
+      break;
+
+    case 'load-sample': {
+      const prev = cloneState(state);
+      commitState(createSampleState());
+      ui.activeDayIdx = -1;
+      ui.activeWeekIdx = -1;
+      render();
+      showToast('Loaded IITD sample month', () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'clear-all': {
+      const prev = cloneState(state);
+      commitState(createEmptyState(state.allowance));
+      ui.activeDayIdx = -1;
+      ui.activeWeekIdx = -1;
+      render();
+      showToast('Cleared all data (₹0)', () => {
+        commitState(prev);
+        render();
+        showToast('Data restored');
+      });
+      break;
+    }
+
+    // --- UPI & Cloud Sync Sheet Controls ---
+    case 'upi-mode': {
+      if (!ui.sheet || ui.sheet.type !== 'upi') return;
+      ui.sheet.mode = actionEl.dataset.mode || 'parse';
+      renderSheet();
+      break;
+    }
+
+    case 'upi-sample': {
+      if (!ui.sheet || ui.sheet.type !== 'upi') return;
+      ui.sheet.rawText = SAMPLE_UPI_SMS;
+      const parsed = deduplicateParsed(parseBankSMSText(SAMPLE_UPI_SMS), state.transactions);
+      ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
+      renderSheet();
+      showToast(`Parsed ${parsed.length} debits (skipped OTP & credit)`);
+      break;
+    }
+
+    case 'upi-parse': {
+      if (!ui.sheet || ui.sheet.type !== 'upi') return;
+      const ta = document.getElementById('upi-raw-input');
+      if (ta) ui.sheet.rawText = ta.value;
+      const parsed = deduplicateParsed(parseBankSMSText(ui.sheet.rawText), state.transactions);
+      ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
+      renderSheet();
+      showToast(parsed.length ? `Found ${parsed.length} debits` : 'No debit SMS matched');
+      break;
+    }
+
+    case 'upi-csv-open':
+      upiCsvInput.value = '';
+      upiCsvInput.click();
+      break;
+
+    case 'upi-import': {
+      if (!ui.sheet || ui.sheet.type !== 'upi') return;
+      const toImport = ui.sheet.items.filter((it) => it.selected);
+      if (!toImport.length) return;
+      const prev = cloneState(state);
+      const count = importParsedUpiItems(toImport);
+      closeSheet();
+      render();
+      showToast(`Imported ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
+        commitState(prev);
+        render();
+        showToast('UPI import undone');
+      });
+      break;
+    }
+
+    case 'cloud-connect': {
+      if (!ui.sheet || ui.sheet.type !== 'upi') return;
+      const token = (document.getElementById('sync-token-input')?.value || ui.sheet.tokenDraft || '').trim();
+      const existingId = (document.getElementById('sync-gist-input')?.value || ui.sheet.gistIdDraft || '').trim();
+      if (!token) {
+        ui.syncError = 'Enter a GitHub token with gist scope.';
+        renderSheet();
+        return;
+      }
+      ui.syncBusy = true;
+      ui.syncError = '';
+      renderSheet();
+      try {
+        let gistId = existingId;
+        if (!gistId) {
+          const created = await createPrivateSyncGist(token, state);
+          gistId = created.gistId;
+        }
+        saveSyncConfig({ provider: 'gist', token, gistId, lastSyncAt: new Date().toISOString() });
+        syncCfg = getSyncConfig();
+        ui.sheet.tokenDraft = '';
+        ui.sheet.gistIdDraft = '';
+        await runCloudSync(false);
+      } catch (err) {
+        ui.syncBusy = false;
+        ui.syncError = err?.message || 'Could not connect to GitHub Gist.';
+        renderSheet();
+      }
+      break;
+    }
+
+    case 'cloud-sync-now':
+      await runCloudSync(false);
+      break;
+
+    case 'cloud-disconnect':
+      clearSyncConfig();
+      syncCfg = null;
+      ui.syncStatus = 'local';
+      ui.syncError = '';
+      render();
+      if (ui.sheet?.type === 'upi') renderSheet();
+      showToast('Cloud sync disconnected (local data kept)');
+      break;
+
+    case 'copy-text':
+      copyToClipboard(actionEl.dataset.text || '', 'Copied to clipboard');
+      break;
+
+    // --- Quick-Add / Edit / Wishlist Half-Sheet ---
+    case 'close-sheet':
+      closeSheet();
+      break;
+
+    case 'sheet-preset': {
+      if (!ui.sheet || ui.sheet.type !== 'tx') return;
+      const preset = QUICK_PRESETS.find((p) => p.id === actionEl.dataset.preset);
+      if (!preset) return;
+      ui.sheet.selectedPresetId = preset.id;
+      ui.sheet.amount = preset.amount;
+      ui.sheet.bucketId = preset.bucketId;
+      ui.sheet.note = preset.note;
+      ui.sheet.tags = [...preset.tags];
+      renderSheet();
+      break;
+    }
+
+    case 'sheet-step': {
+      if (!ui.sheet || ui.sheet.type !== 'tx') return;
+      const delta = Number(actionEl.dataset.delta) || 0;
+      const nextAmt = Math.max(0, Math.round(Number(ui.sheet.amount) || 0) + delta);
+      ui.sheet.amount = nextAmt > 0 ? nextAmt : '';
+      ui.sheet.selectedPresetId = null;
+      const amtInput = document.getElementById('tx-amount');
+      if (amtInput) {
+        amtInput.value = ui.sheet.amount;
+        syncAmountInputWidth(amtInput, ui.sheet.amount);
+      }
+      const cta = document.getElementById('sheet-cta-btn');
+      if (cta) cta.textContent = ui.sheet.editId
+        ? `Update ${nextAmt > 0 ? formatINR(nextAmt) : 'Expense'}`
+        : `Log ${nextAmt > 0 ? formatINR(nextAmt) : 'Expense'}`;
+      break;
+    }
+
+    case 'sheet-bucket': {
+      if (!ui.sheet || ui.sheet.type !== 'tx') return;
+      ui.sheet.bucketId = actionEl.dataset.bucket;
+      ui.sheet.selectedPresetId = null;
+      renderSheet();
+      break;
+    }
+
+    case 'sheet-toggle-tag': {
+      if (!ui.sheet || ui.sheet.type !== 'tx') return;
+      const tag = normalizeTag(actionEl.dataset.tag);
+      if (!tag) return;
+      if (ui.sheet.tags.includes(tag)) ui.sheet.tags = ui.sheet.tags.filter((t) => t !== tag);
+      else ui.sheet.tags.push(tag);
+      renderSheet();
+      break;
+    }
+
+    case 'sheet-add-tag':
+      addCustomTagToSheet();
+      break;
+
+    case 'save-tx':
+      saveTxFromSheet();
+      break;
+
+    case 'delete-tx': {
+      if (!ui.sheet || ui.sheet.type !== 'tx' || !ui.sheet.editId) return;
+      const prev = cloneState(state);
+      commitState(deleteTransaction(state, ui.sheet.editId));
+      closeSheet();
+      render();
+      showToast('Expense deleted', () => {
+        commitState(prev);
+        render();
+        showToast('Expense restored');
+      });
+      break;
+    }
+
+    case 'save-wishlist':
+      saveWishlistFromSheet();
+      break;
+
+    default:
+      break;
+  }
+});
+
+// Change events (checkboxes & selects inside UPI preview)
+document.addEventListener('change', (e) => {
+  const action = e.target.dataset?.action;
+  if (!ui.sheet || ui.sheet.type !== 'upi') return;
+  if (action === 'upi-toggle-item') {
+    const idx = Number(e.target.dataset.idx);
+    if (ui.sheet.items[idx]) {
+      ui.sheet.items[idx].selected = Boolean(e.target.checked);
+      renderSheet();
+    }
+  } else if (action === 'upi-item-bucket') {
+    const idx = Number(e.target.dataset.idx);
+    if (ui.sheet.items[idx] && BUCKET_MAP[e.target.value]) {
+      ui.sheet.items[idx].bucketId = e.target.value;
+    }
+  }
+});
+
+// Inline forms (Ask Parents & Subscriptions)
+document.addEventListener('submit', (e) => {
+  if (e.target.id === 'parent-add-form') {
+    e.preventDefault();
+    const name = document.getElementById('pa-name')?.value?.trim() || '';
+    const category = document.getElementById('pa-cat')?.value || 'Essentials';
+    const estCost = Number(document.getElementById('pa-cost')?.value) || 0;
+    const note = document.getElementById('pa-note')?.value?.trim() || '';
+    if (!name) return;
+    commitState(addParentAskItem(state, { name, category, estCost, note, status: 'to-ask' }));
+    ui.parentFormOpen = false;
+    render();
+    showToast(`Added ${name} to Ask Parents list`);
+  } else if (e.target.id === 'sub-add-form') {
+    e.preventDefault();
+    const name = document.getElementById('sub-name')?.value?.trim() || '';
+    const amount = Number(document.getElementById('sub-amount')?.value) || 0;
+    const billingDay = Number(document.getElementById('sub-day')?.value) || 1;
+    if (!name || amount <= 0) return;
+    commitState(addSubscription(state, { name, amount, billingDay }));
+    ui.subFormOpen = false;
+    render();
+    showToast(`Added ${name} subscription`);
+  }
+});
+
+// Live input bindings without tearing down focus
+document.addEventListener('input', (e) => {
+  const id = e.target.id;
+
+  // Keypad custom amount slider & numeric input
+  if (id === 'kp-amt-slider') {
+    ui.kpTrayTotal = Math.max(0, Math.round(Number(e.target.value) || 0));
+    ui.kpTrayParts = ui.kpTrayTotal > 0 ? [ui.kpTrayTotal] : [];
+    const numEl = document.getElementById('kp-custom-amt');
+    if (numEl) numEl.value = ui.kpTrayTotal > 0 ? String(ui.kpTrayTotal) : '';
+    syncKeypadTrayLive();
+    return;
+  }
+  if (id === 'kp-custom-amt') {
+    ui.kpTrayTotal = Math.max(0, Math.round(Number(e.target.value) || 0));
+    ui.kpTrayParts = ui.kpTrayTotal > 0 ? [ui.kpTrayTotal] : [];
+    syncKeypadTrayLive();
+    return;
+  }
+  if (id === 'kp-custom-tag') {
+    ui.kpCustomTag = e.target.value;
+    return;
+  }
+
+  // Nightly Sort Queue draft note/tag input
+  if (e.target.dataset?.triageTag) {
+    const txId = e.target.dataset.triageTag;
+    const tx = (state.transactions || []).find((t) => t.id === txId);
+    if (tx) getTriageDraft(tx).tagText = e.target.value;
+    return;
+  }
+
+  if (id === 'log-search') {
+    ui.search = e.target.value;
+    const metrics = computeMonthMetrics(state, state.activeMonth);
+    const filtered = getFilteredTransactions(metrics.monthTxs);
+    const container = document.getElementById('ledger-container');
+    if (container) container.innerHTML = renderLedgerGroups(filtered);
+    return;
+  }
+  if (id === 'custom-allowance-input') {
+    ui.customAllowanceDraft = e.target.value;
+    return;
+  }
+  if (!ui.sheet) return;
+  if (ui.sheet.type === 'upi') {
+    if (id === 'upi-raw-input') ui.sheet.rawText = e.target.value;
+    else if (id === 'sync-token-input') ui.sheet.tokenDraft = e.target.value;
+    else if (id === 'sync-gist-input') ui.sheet.gistIdDraft = e.target.value;
+    return;
+  }
+  if (ui.sheet.type === 'tx') {
+    if (id === 'tx-amount') {
+      ui.sheet.amount = e.target.value;
+      ui.sheet.selectedPresetId = null;
+      syncAmountInputWidth(e.target, e.target.value);
+      const amtNum = Math.round(Number(e.target.value) || 0);
+      const cta = document.getElementById('sheet-cta-btn');
+      if (cta) cta.textContent = ui.sheet.editId
+        ? `Update ${amtNum > 0 ? formatINR(amtNum) : 'Expense'}`
+        : `Log ${amtNum > 0 ? formatINR(amtNum) : 'Expense'}`;
+    } else if (id === 'tx-note') {
+      ui.sheet.note = e.target.value;
+    } else if (id === 'tx-custom-tag') {
+      ui.sheet.customTag = e.target.value;
+    } else if (id === 'tx-date') {
+      ui.sheet.date = e.target.value;
+    }
+  } else if (ui.sheet.type === 'wishlist') {
+    if (id === 'wl-name') ui.sheet.name = e.target.value;
+    else if (id === 'wl-target') ui.sheet.target = e.target.value;
+    else if (id === 'wl-allocated') ui.sheet.allocated = e.target.value;
+  }
+});
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.sheet) {
+    closeSheet();
+    return;
+  }
+  if (e.key === 'Enter' && e.target.id === 'tx-custom-tag') {
+    e.preventDefault();
+    addCustomTagToSheet();
+    return;
+  }
+  if (e.key === 'Enter' && e.target.closest && e.target.closest('[data-chart-day]')) {
+    ui.activeDayIdx = Number(e.target.closest('[data-chart-day]').dataset.chartDay);
+    render();
+  }
+});
+
+// JSON Backup Import
+importInput.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const imported = parseImportedJSON(text);
+    commitState(imported);
+    ui.activeDayIdx = -1;
+    ui.activeWeekIdx = -1;
+    ui.filterBucket = 'all';
+    ui.filterTag = null;
+    ui.search = '';
+    render();
+    showToast(`Imported ${imported.transactions.length} entries`);
+  } catch (err) {
+    showToast(`Import error: ${err?.message || 'Invalid JSON'}`);
+  }
+});
+
+// SBI / ICICI CSV Statement Import
+upiCsvInput.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = deduplicateParsed(parseStatementCSV(text), state.transactions);
+    if (!ui.sheet || ui.sheet.type !== 'upi') openUpiSheet('', 'parse');
+    ui.sheet.items = parsed.map((it) => ({ ...it, selected: !it.isDuplicate }));
+    renderSheet();
+    showToast(parsed.length ? `Parsed ${parsed.length} CSV debits` : 'No debit rows found in CSV');
+  } catch {
+    showToast('CSV read failed');
+  }
+});
+
+// ============================================================================
+// Boot: Pairing URL (?pair=...), Deep-Links (?sms=... / ?add=...), Auto-Sync
+// ============================================================================
+
+applyTheme(state.theme);
+render();
+
+(async function handleBootLinksAndSync() {
+  try {
+    // 1) Device Pairing Link (?pair=...)
+    const pair = parseDevicePairParams(window.location.search);
+    if (pair) {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      saveSyncConfig({ provider: 'gist', token: pair.token, gistId: pair.gistId, lastSyncAt: null });
+      syncCfg = getSyncConfig();
+      await runCloudSync(false);
+      return;
+    }
+
+    // 2) SMS / Quick-Add Deep-Links (?sms=... or ?add=...)
+    const dl = parseDeepLinkParams(window.location.search);
+    if (dl) {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      if (dl.kind === 'sms') {
+        const deduped = deduplicateParsed(dl.items, state.transactions);
+        if (dl.auto && deduped.some((i) => !i.isDuplicate)) {
+          const prev = cloneState(state);
+          const count = importParsedUpiItems(deduped.filter((i) => !i.isDuplicate));
+          render();
+          showToast(`Auto-logged ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
+            commitState(prev);
+            render();
+          });
+        } else {
+          openUpiSheet(dl.sms, 'parse');
+        }
+      } else if (dl.kind === 'add') {
+        if (dl.auto) {
+          const prev = cloneState(state);
+          commitState(addTransaction(state, {
+            amount: dl.amount,
+            bucketId: dl.bucketId,
+            note: dl.note,
+            tags: dl.tags,
+            date: dl.date,
+            source: 'deeplink',
+          }));
+          render();
+          showToast(`Logged ${dl.note} · ${formatINR(dl.amount)}`, () => {
+            commitState(prev);
+            render();
+          });
+        } else {
+          openNewTxSheet({
+            amount: dl.amount,
+            bucketId: dl.bucketId,
+            note: dl.note,
+            tags: dl.tags,
+            date: dl.date,
+            source: 'deeplink',
+          });
+        }
+      }
+    }
+
+    // 3) Silent background sync on boot if configured & online
+    if (isSyncConfigured(syncCfg) && navigator.onLine !== false) {
+      await runCloudSync(true);
+    }
+  } catch {
+    // Ignore malformed query params silently
+  }
+})();

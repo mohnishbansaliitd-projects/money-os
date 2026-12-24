@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Money OS">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="theme-color" content="#FAF9F6">
+  <meta name="description" content="Money OS — IITD Edition. Zero-cost offline-first personal budget tracker.">
+  <title>Money OS — IITD</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('money_os_iitd_v1');
+        var theme = raw ? (JSON.parse(raw).theme || 'auto') : 'auto';
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.setAttribute('data-theme', theme);
+        }
+        var dark = theme === 'dark' || (theme === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', dark ? '#0B0B0C' : '#FAF9F6');
+        var status = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+        if (status) status.setAttribute('content', dark ? 'black-translucent' : 'default');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <main id="view-root" aria-live="polite"></main>
+  </div>
+
+  <!-- Floating 4-Tab Pill Bottom Dock -->
+  <nav class="tab-dock" aria-label="Primary navigation">
+    <button type="button" class="tab-btn active" data-tab="today" aria-label="Today" aria-current="page">
+      <span class="tab-icon" data-icon="home"></span>
+      <span>Today</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="insights" aria-label="Insights">
+      <span class="tab-icon" data-icon="chart"></span>
+      <span>Insights</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="goals" aria-label="Goals">
+      <span class="tab-icon" data-icon="target"></span>
+      <span>Goals</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="log" aria-label="Log">
+      <span class="tab-icon" data-icon="list"></span>
+      <span>Log</span>
+    </button>
+  </nav>
+
+  <!-- Persistent Thumb-Zone Quick-Add FAB -->
+  <button type="button" id="fab-add" class="fab-add" aria-label="Quick log expense">
+    <span data-icon="plus"></span>
+  </button>
+
+  <!-- Modal Half-Sheet Container -->
+  <div id="sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-wrap" class="toast-wrap" aria-live="assertive" aria-atomic="true"></div>
+
+  <!-- Hidden File Input for JSON Import -->
+  <input id="import-file-input" type="file" accept="application/json,.json" class="sr-only" aria-hidden="true">
+
+  <!-- Hidden File Input for SBI / ICICI CSV Statement Import -->
+  <input id="upi-csv-input" type="file" accept=".csv,text/csv" class="sr-only" aria-hidden="true">
+
+  <script type="module" src="./src/app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:' || location.hostname === 'localhost')) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('./sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,613 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  BUCKETS,
+  BUCKET_MAP,
+  CAMPUS_IDS,
+  DISCRETIONARY_IDS,
+  KEYPAD_SECTIONS,
+  QUICK_PRESETS,
+  RING_FENCE_IDS,
+  SMART_TAGS,
+  addParentAskItem,
+  addSubscription,
+  addTransaction,
+  computeMonthMetrics,
+  createEmptyState,
+  createSampleState,
+  cycleParentAskStatus,
+  deleteParentAskItem,
+  deleteSubscription,
+  deleteTransaction,
+  ensureMonth,
+  formatINR,
+  formatMonthLabel,
+  formatParentsWhatsAppList,
+  getBucketCaps,
+  getRingFenceTotal,
+  getWeekBounds,
+  getWeeklyCampusTarget,
+  logSubscriptionExpense,
+  logYuluRide,
+  mergeStates,
+  monthKeyFromDate,
+  nextMonthKey,
+  normalizeTag,
+  performMonthEndRollover,
+  prevMonthKey,
+  sortTransaction,
+  todayISO,
+  toggleInvestingStep,
+  toggleRingFence,
+  topUpYuluWallet,
+  updateTransaction,
+  validateAndNormalizeState,
+} from '../src/model.js';
+
+import {
+  STORAGE_KEY,
+  exportStateJSON,
+  parseImportedJSON,
+} from '../src/storage.js';
+
+import {
+  SYNC_CFG_KEY,
+  buildDevicePairURL,
+  parseDevicePairParams,
+} from '../src/cloud_sync.js';
+
+import {
+  SAMPLE_UPI_SMS,
+  classifyIITDMerchant,
+  deduplicateParsed,
+  parseBankSMSText,
+  parseDeepLinkParams,
+  parseStatementCSV,
+} from '../src/upi_parser.js';
+
+const sumValues = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
+
+test('10 IITD buckets, ID groups, keypad sections, presets, and tags match v2 spec', () => {
+  assert.equal(BUCKETS.length, 10);
+  assert.equal(Object.keys(BUCKET_MAP).length, 10);
+  assert.deepEqual(RING_FENCE_IDS, ['protein', 'wishlist', 'buffer']);
+  assert.deepEqual(CAMPUS_IDS, ['campus', 'sda', 'commute', 'essentials', 'subscriptions', 'books']);
+  assert.deepEqual(DISCRETIONARY_IDS, ['parties', 'campus', 'sda', 'commute', 'essentials', 'subscriptions', 'books']);
+  assert.equal(KEYPAD_SECTIONS.length, 7);
+  assert.equal(KEYPAD_SECTIONS[0].id, 'nightmess');
+  assert.equal(KEYPAD_SECTIONS[0].mode, 'brackets');
+  const commuteItems = KEYPAD_SECTIONS.find((s) => s.id === 'commute').items;
+  assert.equal(commuteItems.find((i) => i.yuluTopUp === 500)?.amount, 500);
+  assert.equal(commuteItems.find((i) => i.yuluRide === 20)?.amount, 20);
+  assert.equal(QUICK_PRESETS.length, 9);
+  for (const tag of ['#sda', '#momos', '#swiggy', '#auto', '#yulu', '#patties', '#sandwich', '#sweet-corn', '#body-wash', '#subscription', '#upi']) {
+    assert.ok(SMART_TAGS.includes(tag), `missing smart tag ${tag}`);
+  }
+  assert.equal(STORAGE_KEY, 'money_os_iitd_v1');
+});
+
+test('15k and 20k exact bucket caps, ring-fence totals, and weekly campus targets', () => {
+  const c15 = getBucketCaps(15000);
+  assert.deepEqual(c15, {
+    protein: 3800,
+    wishlist: 1800,
+    buffer: 1000,
+    campus: 1800,
+    sda: 1200,
+    parties: 3400,
+    commute: 600,
+    essentials: 600,
+    subscriptions: 400,
+    books: 400,
+  });
+  assert.equal(sumValues(c15), 15000);
+  assert.equal(getRingFenceTotal(c15), 6600);
+  assert.equal(getWeeklyCampusTarget(15000, c15), 1100);
+
+  const c20 = getBucketCaps(20000);
+  assert.deepEqual(c20, {
+    protein: 4200,
+    wishlist: 3000,
+    buffer: 2000,
+    campus: 2000,
+    sda: 1600,
+    parties: 5000,
+    commute: 700,
+    essentials: 600,
+    subscriptions: 500,
+    books: 400,
+  });
+  assert.equal(sumValues(c20), 20000);
+  assert.equal(getRingFenceTotal(c20), 9200);
+  assert.equal(getWeeklyCampusTarget(20000, c20), 1200);
+});
+
+test('parentsCoverProtein reallocates 60% to wishlist and 40% to buffer strictly', () => {
+  const p15 = getBucketCaps(15000, { parentsCoverProtein: true });
+  assert.equal(p15.protein, 0);
+  assert.equal(p15.wishlist, 1800 + 2280); // 4080
+  assert.equal(p15.buffer, 1000 + 1520); // 2520
+  assert.equal(getRingFenceTotal(p15), 6600);
+  assert.equal(sumValues(p15), 15000);
+
+  const p20 = getBucketCaps(20000, { parentsCoverProtein: true });
+  assert.equal(p20.protein, 0);
+  assert.equal(p20.wishlist, 3000 + 2520); // 5520
+  assert.equal(p20.buffer, 2000 + 1680); // 3680
+  assert.equal(getRingFenceTotal(p20), 9200);
+  assert.equal(sumValues(p20), 20000);
+
+  // Odd custom allowance rounding remainder lands in wishlist
+  const baseCustom = getBucketCaps(17333);
+  const pCustom = getBucketCaps(17333, { parentsCoverProtein: true });
+  assert.equal(pCustom.protein, 0);
+  assert.equal(sumValues(pCustom), 17333);
+  assert.equal(getRingFenceTotal(pCustom), getRingFenceTotal(baseCustom));
+});
+
+test('custom allowance scaling strictly sums to Math.round(allowance)', () => {
+  for (const allowance of [12500, 18000, 25000, 999, 1000, 17333]) {
+    const caps = getBucketCaps(allowance);
+    assert.equal(sumValues(caps), Math.round(allowance), `sum mismatch for ${allowance}`);
+    for (const b of BUCKETS) {
+      assert.ok(caps[b.id] >= 0, `negative cap for ${b.id} at ${allowance}`);
+    }
+    const campusSum = CAMPUS_IDS.reduce((s, id) => s + caps[id], 0);
+    assert.equal(getWeeklyCampusTarget(allowance, caps), Math.round(campusSum / 4.33 / 10) * 10);
+  }
+  assert.equal(sumValues(getBucketCaps(0)), 0);
+});
+
+test('formatINR, date helpers, and normalizeTag work in local time without drift', () => {
+  assert.equal(formatINR(15000), '₹15,000');
+  assert.equal(formatINR(125000), '₹1,25,000');
+  assert.equal(formatINR(-250), '-₹250');
+  assert.equal(formatINR(0), '₹0');
+  assert.equal(formatINR(-0.2), '₹0');
+
+  const ref = new Date(2026, 11, 24);
+  assert.equal(todayISO(ref), '2026-12-24');
+  assert.equal(monthKeyFromDate('2026-12-24'), '2026-12');
+  assert.equal(nextMonthKey('2026-12'), '2027-01');
+  assert.equal(prevMonthKey('2026-01'), '2025-12');
+  assert.equal(formatMonthLabel('2026-12'), 'Dec 2026');
+
+  const bounds = getWeekBounds(ref);
+  assert.equal(bounds.start, '2026-12-21');
+  assert.equal(bounds.end, '2026-12-27');
+  assert.equal(bounds.days.length, 7);
+
+  assert.equal(normalizeTag('  Night Mess! '), '#night-mess');
+  assert.equal(normalizeTag('##Split Uber'), '#split-uber');
+  assert.equal(normalizeTag('   '), '');
+});
+
+test('toggleRingFence respects parentsCoverProtein and reverses exact credited amounts', () => {
+  const ref = new Date(2026, 11, 10);
+  let state = { ...createEmptyState(20000, ref), parentsCoverProtein: true };
+  state = ensureMonth(state, '2026-12');
+
+  state = toggleRingFence(state, '2026-12', 'wishlist');
+  assert.equal(state.wishlistPool, 5520);
+  assert.equal(state.ringFence['2026-12'].credited.wishlist, 5520);
+
+  state = toggleRingFence(state, '2026-12', 'buffer');
+  assert.equal(state.bufferBalance, 3680);
+  assert.equal(state.ringFence['2026-12'].credited.buffer, 3680);
+
+  // Switch off parentsCoverProtein & allowance -> reversal STILL uses exact credited 5520
+  state = { ...state, parentsCoverProtein: false, allowance: 15000 };
+  state = toggleRingFence(state, '2026-12', 'wishlist');
+  assert.equal(state.wishlistPool, 0);
+  assert.equal(state.ringFence['2026-12'].credited.wishlist, 0);
+
+  // Clamps >= 0 if balance was spent
+  state = { ...state, bufferBalance: 500 };
+  state = toggleRingFence(state, '2026-12', 'buffer');
+  assert.equal(state.bufferBalance, 0);
+});
+
+test('Yulu wallet top-up logs commute expense while ride decrements balance without double-counting', () => {
+  const ref = new Date(2026, 11, 24);
+  let state = createEmptyState(20000, ref);
+  assert.equal(state.yuluWallet.balance, 0);
+
+  state = topUpYuluWallet(state, 500, '2026-12-20');
+  assert.equal(state.yuluWallet.balance, 500);
+  assert.equal(state.yuluWallet.lastTopUp, '2026-12-20');
+  assert.equal(state.transactions.length, 1);
+  assert.equal(state.transactions[0].bucketId, 'commute');
+  assert.equal(state.transactions[0].amount, 500);
+  assert.ok(state.transactions[0].tags.includes('#yulu'));
+
+  // Riding Yulu twice MUST NOT create any extra transactions!
+  state = logYuluRide(state, 20);
+  state = logYuluRide(state, 35);
+  assert.equal(state.yuluWallet.balance, 445);
+  assert.equal(state.yuluWallet.ridesLogged, 2);
+  assert.equal(state.transactions.length, 1);
+
+  // Clamps >= 0 on overdraft ride
+  state = logYuluRide(state, 1000);
+  assert.equal(state.yuluWallet.balance, 0);
+  assert.equal(state.yuluWallet.ridesLogged, 3);
+});
+
+test('Subscriptions CRUD and logSubscriptionExpense mark month and record tx', () => {
+  const ref = new Date(2026, 11, 24);
+  let state = createEmptyState(20000, ref);
+  state = addSubscription(state, { id: 'sub-1', name: 'Spotify Student', amount: 59, billingDay: 5 });
+  state = addSubscription(state, { id: 'sub-2', name: 'iCloud+ 50GB', amount: 75, billingDay: 12 });
+  assert.equal(state.subscriptions.length, 2);
+
+  state = logSubscriptionExpense(state, 'sub-1', '2026-12-05');
+  assert.equal(state.transactions.length, 1);
+  assert.equal(state.transactions[0].bucketId, 'subscriptions');
+  assert.equal(state.transactions[0].amount, 59);
+  assert.equal(state.subscriptions.find((s) => s.id === 'sub-1').lastLoggedMonth, '2026-12');
+
+  const m = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m.subscriptionsMonthlyTotal, 134);
+
+  state = deleteSubscription(state, 'sub-2');
+  assert.equal(state.subscriptions.length, 1);
+});
+
+test('Ask Parents CRUD, status cycle, and WhatsApp formatter work cleanly', () => {
+  let state = createEmptyState(20000, new Date(2026, 11, 24));
+  state = addParentAskItem(state, { id: 'p1', name: 'Whey 1kg', category: 'Nutrition', estCost: 2200, note: 'Chocolate' });
+  state = addParentAskItem(state, { id: 'p2', name: 'Textbooks', category: 'Academics', estCost: 1100, status: 'requested' });
+  assert.equal(state.parentAskItems.length, 2);
+
+  const wa = formatParentsWhatsAppList(state.parentAskItems);
+  assert.match(wa, /Whey 1kg/);
+  assert.match(wa, /₹2,200/);
+  assert.doesNotMatch(wa, /Textbooks/); // requested, not to-ask
+  assert.match(wa, /Total approx: ₹2,200/);
+
+  state = cycleParentAskStatus(state, 'p1');
+  assert.equal(state.parentAskItems[0].status, 'requested');
+  state = cycleParentAskStatus(state, 'p1');
+  assert.equal(state.parentAskItems[0].status, 'got');
+  state = cycleParentAskStatus(state, 'p1');
+  assert.equal(state.parentAskItems[0].status, 'to-ask');
+
+  assert.match(formatParentsWhatsAppList([]), /Nothing pending/i);
+
+  state = deleteParentAskItem(state, 'p2');
+  assert.equal(state.parentAskItems.length, 1);
+});
+
+test('CRUD transactions, computeMonthMetrics, and Dec -> Jan rollover across all 7 discretionary buckets', () => {
+  const ref = new Date(2026, 11, 31);
+  let state = createEmptyState(15000, ref);
+  state = toggleRingFence(state, '2026-12', 'wishlist');
+  state = addTransaction(state, { id: 't1', date: '2026-12-20', amount: 2400, bucketId: 'parties', note: 'NYE', upiRef: '123456789012', source: 'upi-sms' });
+  state = addTransaction(state, { id: 't2', date: '2026-12-10', amount: 2000, bucketId: 'campus', note: 'Over cap' }); // over 1800
+  state = addTransaction(state, { id: 't3', date: '2026-12-15', amount: 200, bucketId: 'sda', note: 'Momos' });
+  state = updateTransaction(state, 't3', { amount: 250 });
+
+  assert.equal(state.transactions.find((t) => t.id === 't1').upiRef, '123456789012');
+  assert.equal(state.transactions.find((t) => t.id === 't1').source, 'upi-sms');
+
+  const m = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m.discretionaryCap, 8400);
+  // parties: 3400-2400=1000, campus: max(0,1800-2000)=0, sda: 1200-250=950, commute: 600, essentials: 600, subs: 400, books: 400
+  assert.equal(m.rolloverEligible, 3950);
+
+  const { state: rolled, rolloverAmount, breakdown } = performMonthEndRollover(state, '2026-12', ref);
+  assert.equal(rolloverAmount, 3950);
+  assert.deepEqual(breakdown, {
+    parties: 1000,
+    campus: 0,
+    sda: 950,
+    commute: 600,
+    essentials: 600,
+    subscriptions: 400,
+    books: 400,
+  });
+  assert.equal(rolled.wishlistPool, 1800 + 3950);
+  assert.equal(rolled.activeMonth, '2027-01');
+  assert.equal(rolled.ringFence['2027-01'].wishlist, false);
+
+  const afterDel = deleteTransaction(state, 't2');
+  assert.equal(afterDel.transactions.length, 2);
+});
+
+test('createSampleState uses all v2 buckets, parentsCoverProtein=true, and stays backward-compatible', () => {
+  const ref = new Date(2026, 11, 24);
+  const sample = createSampleState(ref);
+  assert.equal(sample.isSampleData, true);
+  assert.equal(sample.parentsCoverProtein, true);
+  assert.equal(sample.yuluWallet.balance, 340);
+  assert.equal(sample.yuluWallet.ridesLogged, 8);
+  assert.equal(sample.subscriptions.length, 3);
+  assert.equal(sample.parentAskItems.length, 5);
+  assert.equal(sample.ringFence['2026-12'].credited.wishlist, 5520);
+  assert.equal(sample.ringFence['2026-12'].credited.buffer, 3680);
+
+  const m = computeMonthMetrics(sample, '2026-12', ref);
+  assert.ok(m.discretionaryRemaining > 0);
+  assert.ok(m.parentAskSavingsTotal > 0);
+  assert.equal(m.yuluBalance, 340);
+  assert.equal(m.subscriptionsMonthlyTotal, 59 + 75 + 149);
+
+  // Day-1 safety
+  const day1 = createSampleState(new Date(2027, 0, 1));
+  for (const tx of day1.transactions) assert.equal(tx.date, '2027-01-01');
+
+  // Round-trip + v1 backup compat
+  const rt = parseImportedJSON(exportStateJSON(sample));
+  assert.equal(rt.parentsCoverProtein, true);
+  assert.equal(rt.subscriptions.length, 3);
+  assert.equal(rt.parentAskItems.length, 5);
+
+  const v1 = validateAndNormalizeState({
+    version: 1,
+    allowance: 15000,
+    transactions: [{ amount: 120, bucketId: 'campus', date: '2026-12-01', note: 'Old tx' }],
+  });
+  assert.equal(v1.parentsCoverProtein, false);
+  assert.equal(v1.yuluWallet.balance, 0);
+  assert.deepEqual(v1.subscriptions, []);
+  assert.deepEqual(v1.parentAskItems, []);
+  assert.equal(v1.transactions[0].source, 'manual');
+  assert.equal(v1.transactions[0].upiRef, null);
+});
+
+test('UPI parser handles 4 SBI formats, 4 ICICI formats, and strictly skips OTP/credit/failed/balance', () => {
+  const ref = new Date(2026, 11, 24);
+  const sbiSamples = [
+    'Dear UPI user A/C X1234 debited by 170.00 on date 24Dec26 trf to Night Mess Refno 635812345678. If not u? call 1800111109. -SBI',
+    'Your A/C XXXXX123456 debited by Rs.250.00 on 24/12/26 towards UPI/UBER INDIA/635898765432 -SBI',
+    'Rs 20.00 debited from a/c **1234 on 24-12-2026 to VPA nescafe@ybl (Ref No 435811223344). -SBI',
+    'Dear SBI Customer, INR 1,650.00 debited from A/c XX4321 on 23Dec26 via UPI Ref 635700112233 to SOCIAL HKV.',
+  ].join('\n\n');
+
+  const sbiParsed = parseBankSMSText(sbiSamples, ref);
+  assert.equal(sbiParsed.length, 4);
+  assert.deepEqual(sbiParsed.map((x) => x.bank), ['SBI', 'SBI', 'SBI', 'SBI']);
+  assert.deepEqual(sbiParsed.map((x) => x.amount), [170, 250, 20, 1650]);
+  assert.deepEqual(sbiParsed.map((x) => x.bucketId), ['campus', 'parties', 'campus', 'parties']);
+  assert.equal(sbiParsed[0].date, '2026-12-24');
+  assert.equal(sbiParsed[0].upiRef, '635812345678');
+  assert.equal(sbiParsed[3].date, '2026-12-23');
+
+  const iciciSamples = [
+    'ICICI Bank Acct XX567 debited for Rs 120.00 on 24-Dec-26; SDA MOMOS credited. UPI:635855443322. Call 18002662 for dispute.',
+    'Dear Customer, Rs.500.00 is debited from your ICICI Bank Account XX890 on 23/12/2026 towards YULU BIKES. Ref:635744556677',
+    'ICICI Acct XX567 debited with INR 250.00 on 22-Dec-26 Info: UPI/Swiggy/635611223344. Avl Bal Rs 12,340.00.',
+    'You have paid Rs 59.00 from ICICI A/c XX567 to SPOTIFY INDIA on 05-12-26. UPI Ref 634099887766.',
+  ].join('\n\n');
+
+  const iciciParsed = parseBankSMSText(iciciSamples, ref);
+  assert.equal(iciciParsed.length, 4);
+  assert.deepEqual(iciciParsed.map((x) => x.bank), ['ICICI', 'ICICI', 'ICICI', 'ICICI']);
+  assert.deepEqual(iciciParsed.map((x) => x.amount), [120, 500, 250, 59]);
+  assert.deepEqual(iciciParsed.map((x) => x.bucketId), ['sda', 'commute', 'sda', 'subscriptions']);
+  assert.equal(iciciParsed[1].yuluTopUp, true);
+  assert.equal(iciciParsed[3].date, '2026-12-05');
+
+  // Date-prefixed line override + strict skip list
+  const mixed = [
+    '2026-12-19 | Your A/C X1234 debited by Rs.70.00 on 24/12/26 towards SDA MOMOS Ref 635100009999 -SBI',
+    'Your OTP for transaction of Rs 1,200 is 889911. One time password.',
+    'Dear Customer, Rs 10,000.00 credited to your A/c XX567 via UPI.',
+    'You have received Rs 400.00 from friend@ybl in your SBI account.',
+    'Rs 500.00 deposited in your account XX1234.',
+    'Your Avl Bal is Rs 14,500.00 in ICICI Acct XX567.',
+    'Your UPI transaction of Rs 300.00 to Zomato failed and will be reversed.',
+  ].join('\n');
+
+  const mixedParsed = parseBankSMSText(mixed, ref);
+  assert.equal(mixedParsed.length, 1);
+  assert.equal(mixedParsed[0].date, '2026-12-19');
+  assert.equal(mixedParsed[0].amount, 70);
+
+  // SAMPLE_UPI_SMS constant -> 4 debits (skips 1 OTP + 1 credit)
+  const sampleParsed = parseBankSMSText(SAMPLE_UPI_SMS, ref);
+  assert.equal(sampleParsed.length, 4);
+});
+
+test('UPI parser CSV, merchant classifier, deduplication, and deep-link params', () => {
+  const csv = [
+    'Account Statement - SBI',
+    'Account No,XXXX1234',
+    'Txn Date,Narration,Ref No,Debit,Credit',
+    '24/12/2026,"UPI/NIGHT MESS, IITD/635812345678",635812345678,170.00,',
+    '23/12/2026,"UPI/ALLOWANCE",635700000001,,20000.00',
+    '22/12/2026,"UPI/ZOMATO DINING/635699998888",635699998888,"1,250.00",',
+    'Total,,,1420.00,20000.00',
+  ].join('\n');
+
+  const csvParsed = parseStatementCSV(csv);
+  assert.equal(csvParsed.length, 2);
+  assert.equal(csvParsed[0].amount, 170);
+  assert.equal(csvParsed[0].bucketId, 'campus');
+  assert.equal(csvParsed[1].amount, 1250);
+  assert.equal(csvParsed[1].bucketId, 'parties');
+
+  // Classifier coverage
+  assert.equal(classifyIITDMerchant('Whey Protein MuscleBlaze', 2200).bucketId, 'protein');
+  assert.equal(classifyIITDMerchant('Yulu Ride', 20).yuluTopUp, undefined);
+  assert.equal(classifyIITDMerchant('Yulu Wallet', 500).yuluTopUp, true);
+  assert.equal(classifyIITDMerchant('Blinkit Care Nivea', 250).bucketId, 'essentials');
+  assert.equal(classifyIITDMerchant('Bahrisons Books', 450).bucketId, 'books');
+  assert.equal(classifyIITDMerchant('ChatGPT OpenAI', 1999).bucketId, 'subscriptions');
+  assert.equal(classifyIITDMerchant('Random Merchant', 650).bucketId, 'parties');
+  assert.equal(classifyIITDMerchant('Random Merchant', 80).bucketId, 'campus');
+
+  // Deduplication
+  const existing = [
+    { amount: 170, date: '2026-12-24', upiRef: '635812345678' },
+    { amount: 250, date: '2026-12-22', upiRef: null },
+  ];
+  const candidates = [
+    { amount: 170, date: '2026-12-20', upiRef: '635812345678' }, // ref match
+    { amount: 250, date: '2026-12-23', upiRef: '999999999999' }, // same ₹ ±1 day
+    { amount: 90, date: '2026-12-24', upiRef: '111122223333' }, // fresh
+    { amount: 90, date: '2026-12-24', upiRef: '111122223333' }, // intra-batch dup
+  ];
+  const deduped = deduplicateParsed(candidates, existing);
+  assert.equal(deduped[0].isDuplicate, true);
+  assert.equal(deduped[0].dupReason, 'UPI Ref match');
+  assert.equal(deduped[1].isDuplicate, true);
+  assert.equal(deduped[1].dupReason, 'Same ₹ & date');
+  assert.equal(deduped[2].isDuplicate, false);
+  assert.equal(deduped[3].isDuplicate, true);
+
+  // Deep links
+  const ref = new Date(2026, 11, 24);
+  const addLink = parseDeepLinkParams('?add=170&bucket=campus&note=Night%20Mess&tags=night-mess,food&auto=1', ref);
+  assert.equal(addLink.kind, 'add');
+  assert.equal(addLink.amount, 170);
+  assert.equal(addLink.bucketId, 'campus');
+  assert.deepEqual(addLink.tags, ['#night-mess', '#food']);
+  assert.equal(addLink.auto, true);
+
+  const smsParam = encodeURIComponent('Your A/C X1234 debited by Rs.90.00 on 24/12/26 towards SDA MOMOS Ref 635899990000 -SBI');
+  const smsLink = parseDeepLinkParams(`?sms=${smsParam}&auto=0`, ref);
+  assert.equal(smsLink.kind, 'sms');
+  assert.equal(smsLink.auto, false);
+  assert.equal(smsLink.items.length, 1);
+  assert.equal(smsLink.items[0].bucketId, 'sda');
+
+  assert.equal(parseDeepLinkParams('', ref), null);
+  assert.equal(parseDeepLinkParams('?add=-10', ref), null);
+});
+
+test('routine-level safeToSpendToday is strictly unaffected by Party Pot and exposes routineSummary', () => {
+  const ref = new Date(2026, 11, 24); // Dec 24..31 = 8 days remaining
+  let state = createEmptyState(20000, ref);
+  // Daily routine cap (CAMPUS_IDS) = 2000+1600+700+600+500+400 = 5800
+  const m0 = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m0.dailyRoutineCap, 5800);
+  assert.equal(m0.dailyRoutineRemaining, 5800);
+  assert.equal(m0.safeToSpendToday, Math.round(5800 / 8));
+  assert.equal(m0.routineSummary.partyRoutine.nightsLeft, 3);
+  assert.equal(m0.routineSummary.campusMess.cap, 2000);
+  assert.equal(m0.routineSummary.sdaFood.cap, 1600);
+  assert.equal(m0.routineSummary.dailyOther.cap, 2200);
+
+  // Spend ₹4,000 from Party Pot -> MUST NOT change safeToSpendToday!
+  state = addTransaction(state, { id: 'pty-big', date: '2026-12-24', amount: 4000, bucketId: 'parties', note: 'Big Delhi Night' });
+  const m1 = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m1.safeToSpendToday, m0.safeToSpendToday);
+  assert.equal(m1.routineSummary.partyRoutine.remaining, 1000);
+  assert.equal(m1.routineSummary.partyRoutine.nightsLeft, 0);
+  assert.equal(m1.discretionaryRemaining, 6800);
+
+  // Spend ₹800 on Campus -> reduces dailyRoutineRemaining & safeToSpendToday immediately
+  state = addTransaction(state, { id: 'cmp-800', date: '2026-12-24', amount: 800, bucketId: 'campus', note: 'Mess tab' });
+  const m2 = computeMonthMetrics(state, '2026-12', ref);
+  assert.equal(m2.dailyRoutineRemaining, 5000);
+  assert.equal(m2.safeToSpendToday, Math.round(5000 / 8));
+});
+
+test('unsorted dump, sortTransaction, unsortedTxs/todayTxs, and toggleInvestingStep', () => {
+  const ref = new Date(2026, 11, 24);
+  const sample = createSampleState(ref);
+  const sm = computeMonthMetrics(sample, '2026-12', ref);
+  assert.equal(sm.unsortedTxs.length, 2);
+  assert.ok(sm.todayTxs.length >= 2);
+  assert.ok(SMART_TAGS.includes('#unsorted'));
+
+  let state = createEmptyState(20000, ref);
+  state = addTransaction(state, { id: 'u1', date: '2026-12-24', amount: 135, bucketId: 'campus', note: 'Random ₹135', unsorted: true });
+  assert.equal(state.transactions[0].unsorted, true);
+  assert.ok(state.transactions[0].tags.includes('#unsorted'));
+
+  state = sortTransaction(state, 'u1', { bucketId: 'sda', note: 'SDA Snacks', tags: ['#sda', '#unsorted'] });
+  const sorted = state.transactions.find((t) => t.id === 'u1');
+  assert.equal(sorted.unsorted, false);
+  assert.equal(sorted.bucketId, 'sda');
+  assert.equal(sorted.note, 'SDA Snacks');
+  assert.ok(sorted.tags.includes('#sda'));
+  assert.ok(!sorted.tags.includes('#unsorted'));
+
+  assert.equal(computeMonthMetrics(state, '2026-12', ref).unsortedTxs.length, 0);
+
+  // Investing starter roadmap checklist
+  state = toggleInvestingStep(state, 'cushion');
+  assert.equal(state.investingChecklist.cushion, true);
+  assert.equal(state.investingChecklist.learnBasics, false);
+  state = toggleInvestingStep(state, 'directSip');
+  assert.equal(state.investingChecklist.directSip, true);
+  state = toggleInvestingStep(state, 'cushion');
+  assert.equal(state.investingChecklist.cushion, false);
+});
+
+test('mergeStates performs offline CRDT-lite union, honors tombstones, and keeps newer edits', () => {
+  const t1 = '2026-12-24T10:00:00.000Z';
+  const t2 = '2026-12-24T11:00:00.000Z';
+  const t3 = '2026-12-24T12:00:00.000Z';
+
+  const local = validateAndNormalizeState({
+    version: 3,
+    allowance: 20000,
+    isSampleData: false,
+    updatedAt: t2,
+    deletedIds: [{ id: 'tx-del', deletedAt: t2 }],
+    transactions: [
+      { id: 'tx-local-only', date: '2026-12-24', amount: 20, bucketId: 'campus', note: 'Nescafe', updatedAt: t1 },
+      { id: 'tx-edit', date: '2026-12-23', amount: 150, bucketId: 'sda', note: 'Old note', updatedAt: t1 },
+    ],
+    wishlistItems: [{ id: 'wl-1', name: 'Shoes', target: 6000, allocated: 1000, updatedAt: t1 }],
+  });
+
+  const remote = validateAndNormalizeState({
+    version: 3,
+    allowance: 15000,
+    isSampleData: true,
+    updatedAt: t1,
+    deletedIds: [],
+    transactions: [
+      { id: 'tx-remote-only', date: '2026-12-24', amount: 70, bucketId: 'sda', note: 'Momos', updatedAt: t1 },
+      { id: 'tx-del', date: '2026-12-22', amount: 200, bucketId: 'campus', note: 'Deleted on local', updatedAt: t1 },
+      { id: 'tx-edit', date: '2026-12-23', amount: 180, bucketId: 'sda', note: 'Updated on remote', updatedAt: t3 },
+    ],
+    wishlistItems: [
+      { id: 'wl-1', name: 'Shoes Pro', target: 6500, allocated: 1500, updatedAt: t2 },
+      { id: 'wl-2', name: 'Earbuds', target: 12000, allocated: 0, updatedAt: t2 },
+    ],
+  });
+
+  const merged = mergeStates(local, remote);
+  const ids = merged.transactions.map((t) => t.id);
+  assert.ok(ids.includes('tx-local-only'));
+  assert.ok(ids.includes('tx-remote-only'));
+  assert.ok(!ids.includes('tx-del'), 'tombstone must prevent resurrection');
+  assert.equal(merged.transactions.find((t) => t.id === 'tx-edit').amount, 180);
+  assert.equal(merged.transactions.find((t) => t.id === 'tx-edit').note, 'Updated on remote');
+  assert.equal(merged.allowance, 20000); // local top-level updatedAt (t2) > remote (t1)
+  assert.equal(merged.isSampleData, false); // real user data wins
+  assert.equal(merged.wishlistItems.length, 2);
+  assert.equal(merged.wishlistItems.find((w) => w.id === 'wl-1').name, 'Shoes Pro');
+});
+
+test('device pairing URL round-trip and sync token security isolation', () => {
+  assert.equal(SYNC_CFG_KEY, 'money_os_sync_cfg_v1');
+  const secretToken = 'ghp_SUPER_SECRET_TEST_TOKEN_9999';
+  const cfg = { provider: 'gist', token: secretToken, gistId: 'abc123def456' };
+
+  const url = buildDevicePairURL('https://example.github.io/money_os/?old=1#top', cfg);
+  assert.ok(url.startsWith('https://example.github.io/money_os/?pair='));
+  const qs = url.slice(url.indexOf('?'));
+  const parsed = parseDevicePairParams(qs);
+  assert.deepEqual(parsed, { gistId: 'abc123def456', token: secretToken });
+
+  assert.equal(parseDevicePairParams(''), null);
+  assert.equal(parseDevicePairParams('?pair=not-valid-base64!!!'), null);
+
+  // SECURITY: even if a token accidentally lands on an object, export/normalize strips it
+  const polluted = validateAndNormalizeState({
+    allowance: 20000,
+    token: secretToken,
+    syncToken: secretToken,
+    money_os_sync_cfg_v1: cfg,
+  });
+  const exported = exportStateJSON(polluted);
+  assert.ok(!exported.includes(secretToken));
+  assert.ok(!exported.includes(SYNC_CFG_KEY));
+});

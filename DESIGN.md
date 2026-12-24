@@ -1,0 +1,121 @@
+# Money OS — IITD Edition · Design System
+
+> Warm Paper Editorial (Light) + Braun Obsidian (Dark). ₹0 offline-first iPhone PWA engineered for single-thumb logging, zero visual noise, and crisp financial legibility.
+
+## 1. Visual References & Principles
+- **Editorial Calm (Cosmos + Dime):** One primary number per hero surface, generous negative space, crisp `1px` hairlines instead of heavy shadows.
+- **Measured Progress (Wise):** Hairline `3px` progress tracks for weekly pace and checklists; `8px` tracks reserved for primary bucket/goal meters.
+- **Scannable Ledger (Monzo):** Uppercase tracked date headers with right-aligned daily totals, monochrome `1.5px` stroke icons, muted tag pills, right-aligned tabular numerals.
+- **Single-Thumb Quick-Add (Dribbble half-sheet):** Bottom sheet with preset chips right under the thumb, split-size centered rupee input, and `−50 / +50` tactile steppers.
+- **Zero Slop Rules:**
+  - No neon accents, purple/blue AI gradients, or rainbow icon squircles.
+  - No heavy drop shadows (`box-shadow` restricted to ultra-subtle sheet/dock separation).
+  - No raw emoji UI chrome — crisp monochrome inline SVG icons only (`1.5px` stroke).
+  - No external CDN fonts, CSS, or scripts (100% offline-first).
+
+## 2. Color Tokens
+
+### Light Mode — Warm Paper (default & `data-theme="light"`)
+| Token | Value | Usage |
+| :--- | :--- | :--- |
+| `--bg` | `#FAF9F6` | App canvas |
+| `--surface` | `#FFFFFF` | Primary cards, bottom sheet |
+| `--surface-2` | `#F3F1EC` | Muted cards, inputs, segmented track, icon wells |
+| `--border` | `#E5E3DC` | `1px` structural hairlines |
+| `--border-strong` | `#D6D3CB` | Hover/active hairlines, dividers, inactive chart bars |
+| `--ink` | `#141413` | Primary text, active buttons, today's bar |
+| `--muted` | `#6B6A66` | Secondary labels, eyebrows, captions (≥ 5.1:1 on paper) |
+| `--sage` | `#2F5D50` | On-pace, ring-fenced, surplus, positive flows |
+| `--sage-soft` | `rgba(47, 93, 80, 0.11)` | Soft tint behind sage pills/checks |
+| `--terracotta` | `#B5543A` | Over-pace, warnings, destructive actions, party leak accent |
+| `--terracotta-soft` | `rgba(181, 84, 58, 0.11)` | Soft tint behind terracotta pills/buttons |
+| `--amber` | `#A8762E` | Watch-pace bar fills & dots |
+| `--amber-soft` | `rgba(168, 118, 46, 0.12)` | Soft tint behind amber pills |
+| `--amber-text` | `#84591D` | Accessible dark amber text inside light pills |
+| `--dock-bg` | `rgba(250, 249, 246, 0.86)` | Translucent floating tab dock (`backdrop-filter`) |
+
+### Dark Mode — Braun Obsidian (`prefers-color-scheme: dark` & `data-theme="dark"`)
+| Token | Value | Usage |
+| :--- | :--- | :--- |
+| `--bg` | `#0B0B0C` | App canvas |
+| `--surface` | `#161618` | Primary cards, bottom sheet |
+| `--surface-2` | `#1E1E21` | Muted cards, inputs, segmented track, icon wells |
+| `--border` | `#2A2A2E` | `1px` structural hairlines |
+| `--border-strong` | `#3A3A40` | Active borders, dividers |
+| `--ink` | `#F5F4F0` | Primary text, active buttons, today's bar |
+| `--muted` | `#8E8D89` | Secondary labels, eyebrows (≥ 5.4:1 on surface) |
+| `--sage` | `#4E9A84` | On-pace, ring-fenced, surplus |
+| `--sage-soft` | `rgba(78, 154, 132, 0.16)` | Soft tint |
+| `--terracotta` | `#D97757` | Over-pace, destructive, party accent |
+| `--terracotta-soft` | `rgba(217, 119, 87, 0.16)` | Soft tint |
+| `--amber` | `#D4A14E` | Watch-pace |
+| `--amber-soft` | `rgba(212, 161, 78, 0.16)` | Soft tint |
+| `--amber-text` | `#E3B465` | Accessible amber text |
+| `--dock-bg` | `rgba(18, 18, 20, 0.84)` | Translucent floating tab dock |
+
+Explicit `data-theme="light"` or `data-theme="dark"` overrides `prefers-color-scheme`. Auto mode leaves `data-theme` unset or set to `"auto"`, allowing the media query to respond live.
+
+## 3. Typography
+- **Font stack:** `-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif` (zero network requests, native iOS crispness).
+- **Tabular numerals:** `font-variant-numeric: tabular-nums` enforced on `.num`, `.amount`, `.hero-number`, `.tx-amount`, `.kpi-val`, `.check-amount`, `.bucket-nums`, `.tag-bar-val`, `.preset-chip-price`, `.amount-input`.
+- **Hierarchy:**
+  - Hero split-size currency: `.hero-cur` (`24px`, `500`, `var(--muted)`) + `.hero-int` (`44px`, `700`, `-0.035em`, `line-height: 1`).
+  - Topbar title: `20px`, `700`, `-0.025em`.
+  - Card title: `15px`, `600`, `-0.015em`.
+  - Eyebrow micro-label: `11px`, `600`, `letter-spacing: 0.07em`, `text-transform: uppercase`, `var(--muted)`.
+  - Body text: `14px`, `line-height: 1.45`.
+  - Meta / tags / captions: `11.5–12.5px`.
+
+## 4. Spacing, Radii & Ergonomics
+- **Viewport frame:** `max-width: 460px; margin: 0 auto`, horizontal padding `16px`. On desktop (`>= 500px`), centered column framed by `1px` side hairlines on `--outer-bg`.
+- **Safe areas:**
+  - Top: `padding-top: calc(10px + env(safe-area-inset-top))`
+  - Bottom: `padding-bottom: calc(108px + env(safe-area-inset-bottom))` so bottom cards/rows clear the floating tab dock & `+` button cleanly.
+- **Radii:**
+  - Cards & hero: `18px` (`14–16px` internal padding)
+  - Nested tiles / presets / inputs / rows: `12px`
+  - Buttons: `12px` (pill variants `999px`)
+  - Bottom sheet top corners: `24px`
+  - Tab dock & FAB: `999px` pill
+- **Grid gaps:** `12px` between cards/sections, `8–10px` between compact tiles.
+- **Tap targets:** `44px+` minimum height on primary buttons, inputs, sheet controls, tab items, check rows, and ledger rows.
+- **Tactile feedback:** `:active` press scales subtly to `transform: scale(0.985)` (disabled automatically under `prefers-reduced-motion: reduce`).
+
+## 5. Bottom Dock & Thumb-Zone `+` Geometry
+- `.tab-dock` sits fixed at `bottom: calc(14px + env(safe-area-inset-bottom))`, spanning from left `16px` inside the shell to `80px` from the shell's right edge.
+- `.fab-add` (`56px × 58px`) sits inline on the exact same vertical baseline on the right (`right: 16px` inside the shell), leaving an `8px` breathing gap between dock and `+`.
+- Neither element overlaps cards when scrolled to the bottom, and the sheet (`z-index: 60`) and toast (`z-index: 70`) layer cleanly above them.
+
+## 6. PWA Icons (`icons/`)
+Minimal Swiss-editorial icons rendered via Python PIL at 4× supersampling with LANCZOS downsampling:
+- Full-bleed deep obsidian canvas (`#141413`) — no pre-rounded corners (iOS masks `apple-touch-icon` natively).
+- Optically centered warm paper (`#FAF9F6`) `₹` glyph in Helvetica Neue Bold.
+- Crisp thin sage (`#4E9A84`) horizontal accent bar directly underneath for subtle brand recognition.
+- Assets: `icon-192.png` (192×192), `icon-512.png` (512×512), `apple-touch-icon.png` (180×180).
+
+## 7. Extra CSS Hooks Added for `frontend`
+Beyond the base contract, `styles.css` includes optional semantic helpers:
+- `.month-switcher`, `.month-label`, `.allowance-badge` (compact topbar controls)
+- `.quick-strip`, `.quick-chip`, `.quick-chip-name`, `.quick-chip-price` (1-tap Today strip)
+- `.chart-tooltip`, `.callout` (Insights chart tap readout & savings insight block)
+- `.rollover-grid`, `.rollover-item`, `.rollover-hist-row`, `.wishlist-card`, `.wishlist-actions` (Goals tab)
+- `.filter-bar`, `.active-filter-chip` (Log active filter readout)
+- `.sheet-header-btn`, `.bucket-chip`, `.bucket-chip.active`, `.tag-chip`, `.tag-chip.active`, `.tag-input-row` (Quick-Add half-sheet controls)
+- `.toast-wrap`, `.toast.show`, `.toast-undo` (dock-aware toast with Undo action)
+- `.install-step`, `.install-num` (Safari Add to Home Screen guide)
+
+## 8. v2 Components (Quick-Log Keypad, Yulu, Parents, Subs & UPI Sync)
+- **Compact Hero (`.hero-card.compact`):** Tightened padding (`12px 14px`), `34px` hero integer, and slim KPI tiles so the hero + Quick-Log Keypad sit together above the fold on `390×844`.
+- **Topbar Sync Pill (`.topbar-sync-btn`):** Compact `32px` pill (`UPI`) paired with tighter `.topbar` spacing (`18px` title, `26px` month arrows, `32px` allowance badge) so `Money OS` + `< Dec 2026 >` + `UPI` + `₹20k` stay cleanly on one line at `390px`.
+- **On-Screen Quick-Log Keypad:** `.keypad-card`, `.kp-tabs`/`.kp-tab` (`.active`), `.kp-grid` (`.cols-3`), chunky `54px` `.kp-btn` (`.kp-btn-label`, `.kp-btn-price`), stackable `.bracket-row` (`1.25fr 1.25fr 0.85fr` giving `+₹50` and `+₹20` extra thumb width) with `56px` `.bracket-btn` (`.primary`), and sage-tinted `.kp-tray` (`.kp-tray-amount`, `.kp-tray-meta`, `.kp-tray-actions`).
+- **Yulu Wallet Strip:** `.yulu-strip`, `.yulu-bal`, `.yulu-sub`, `.yulu-actions`.
+- **Goals — Ask Parents & Subscriptions:** `.parent-savings-banner`, `.toggle-switch` (`.on`) + `.toggle-knob`, `.parent-row`/`.parent-info`/`.parent-title`/`.parent-meta`/`.parent-cat-pill`, clickable 3-state `.parent-status` (`.is-to-ask`, `.is-requested`, `.is-got`), `.sub-row`/`.sub-info`/`.sub-title`/`.sub-day`/`.sub-amount`/`.sub-actions`, `.inline-add-form`.
+- **Sync UPI Half-Sheet:** `.upi-textarea` (monospace), `.upi-preview-list`, `.upi-item` (`.is-dup`), `.upi-item-top`, `.bank-badge` (`.is-sbi`, `.is-icici`, `.is-upi`), `.dup-badge`, `.shortcut-steps`/`.shortcut-step`/`.shortcut-code` (horizontal-scroll safe).
+
+## 9. v3 Components (Routine Hero, Slider & Tags, Mini-Log, Triage & Cloud Sync)
+- **Routine Hero:** `.hero-routines`, `.routine-grid` (`2×2`), `.routine-tile` (`.routine-name`, `.routine-rem`, `.routine-sub`), `.hero-safe-footer` (`.hero-safe-left`, `.hero-safe-num` `27px`, `.hero-safe-formula`).
+- **Keypad Custom Controls:** `.kp-custom-row`, `.kp-amt-wrap`, `.kp-amt-input`, monochrome `.kp-slider` (`22px` circular `--ink` thumb), `.kp-tag-row`, `.kp-tag-input`, `.kp-unsorted-pill` (`.active` amber highlight).
+- **Mini-Log & Nightly Triage:** `.mini-log-card`, `.mini-log-row`, `.unsorted-pill-cta` (amber CTA on Today), and `.triage-card` (subtle amber hairline) / `.triage-item` / `.triage-top` / `.triage-buckets` / `.triage-b-pill` (`.active`) / `.triage-actions` on Log.
+- **Insights Color Legend:** `.cat-legend`, `.cat-legend-item`, `.cat-dot` (`8px` circular swatch).
+- **Investing Starter Roadmap:** `.invest-roadmap`, `.invest-step` (`.is-done`).
+- **Multi-Device Sync UI:** `.sync-pill`, `.sync-dot` (`.is-synced` sage, `.is-offline` amber, `.is-local` border-strong), `.sync-box`, `.pair-link-box` (`word-break: break-all` safe).
