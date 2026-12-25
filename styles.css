@@ -5534,3 +5534,55 @@ ol {
     transform: scale(0.96);
   }
 }
+
+/* ==========================================================================
+   v10.2 — Merchant-Safe Signed UPI, Paytm Switcher & Saved Shop QR Export
+   ========================================================================== */
+
+.pay-fallback-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.pay-fallback-row .btn {
+  min-height: 44px;
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.shop-qr-stage {
+  background: #FFFFFF !important;
+  color: #141413 !important;
+  border: 1px solid #E5E3DC;
+  border-radius: 18px;
+  padding: 20px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.shop-qr-stage svg {
+  display: block;
+  width: 224px;
+  height: 224px;
+  max-width: 100%;
+}
+
+.shop-qr-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #141413 !important;
+  letter-spacing: -0.015em;
+}
+
+.shop-qr-vpa {
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #575652 !important;
+  word-break: break-all;
+}

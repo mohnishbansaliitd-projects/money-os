@@ -1175,6 +1175,14 @@ export function upsertSavedPayee(state, payee) {
   const rawParams = sanitizeRawParams(payee?.rawParams);
   const prev = Array.isArray(state.savedPayees) ? state.savedPayees : [];
   const existing = prev.find((p) => p.id === id);
+  const rawQr =
+    payee?.rawQr !== undefined
+      ? typeof payee.rawQr === 'string' && /^upi:\/\/pay\?/i.test(payee.rawQr.trim())
+        ? payee.rawQr.trim()
+        : ''
+      : typeof existing?.rawQr === 'string' && /^upi:\/\/pay\?/i.test(existing.rawQr.trim())
+        ? existing.rawQr.trim()
+        : '';
   const smsAliases =
     payee?.smsAliases !== undefined
       ? normalizeSmsAliases(payee.smsAliases)
@@ -1195,6 +1203,7 @@ export function upsertSavedPayee(state, payee) {
     bucketId,
     tags,
     rawParams,
+    rawQr,
     smsAliases,
     scannedAt,
     updatedAt: stamp,
@@ -1813,7 +1822,7 @@ export function mergeStates(localState, remoteState) {
     theme: primary.theme,
     // Keep privacyMode & scan-pay preferences strictly device-local
     privacyMode: Boolean(local.privacyMode),
-    preferredPayApp: local.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay',
+    preferredPayApp: ['gpay', 'phonepe', 'paytm'].includes(local.preferredPayApp) ? local.preferredPayApp : 'gpay',
     autoLaunchPayOnScan: typeof local.autoLaunchPayOnScan === 'boolean' ? local.autoLaunchPayOnScan : true,
     activeMonth: primary.activeMonth,
     isSampleData: Boolean(local.isSampleData && remote.isSampleData),
@@ -2007,6 +2016,7 @@ export function validateAndNormalizeState(parsed) {
             bucketId: BUCKET_MAP[p.bucketId] ? p.bucketId : 'campus',
             tags: normalizeTagsList(p.tags),
             rawParams: sanitizeRawParams(p.rawParams),
+            rawQr: typeof p.rawQr === 'string' && /^upi:\/\/pay\?/i.test(p.rawQr.trim()) ? p.rawQr.trim() : '',
             smsAliases: normalizeSmsAliases(p.smsAliases),
             scannedAt: typeof p.scannedAt === 'string' && p.scannedAt.trim() ? p.scannedAt.trim() : null,
             updatedAt: typeof p.updatedAt === 'string' && tsOf(p.updatedAt) > 0 ? p.updatedAt : fallbackStamp,
@@ -2029,13 +2039,19 @@ export function validateAndNormalizeState(parsed) {
         bucketId,
         note: String(pp.note || payeeName).trim(),
         tags: normalizeTagsList(pp.tags),
-        app: String(pp.app || '').toLowerCase() === 'gpay' ? 'GPay' : 'PhonePe',
+        app: String(pp.app || '').toLowerCase() === 'gpay'
+          ? 'GPay'
+          : String(pp.app || '').toLowerCase() === 'paytm'
+            ? 'Paytm'
+            : 'PhonePe',
         createdAt: Number.isFinite(Number(pp.createdAt)) ? Number(pp.createdAt) : Date.now(),
       };
     }
   }
 
-  const preferredPayApp = parsed.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay';
+  const preferredPayApp = ['gpay', 'phonepe', 'paytm'].includes(parsed.preferredPayApp)
+    ? parsed.preferredPayApp
+    : 'gpay';
   const autoLaunchPayOnScan =
     typeof parsed.autoLaunchPayOnScan === 'boolean' ? parsed.autoLaunchPayOnScan : true;
 

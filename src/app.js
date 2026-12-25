@@ -59,6 +59,8 @@ import {
 import {
   parseUpiQRString,
   buildUpiPaymentURL,
+  buildPayeeQRPayload,
+  hasSignedQrParam,
   formatPayeeBadge,
   findSavedPayeeByQR,
   guessBucketFromQR,
@@ -1659,15 +1661,43 @@ function launchUpiApp(url) {
   a.remove();
 }
 
+const PAY_APP_META = {
+  gpay: { label: 'GPay', next: 'phonepe' },
+  phonepe: { label: 'PhonePe', next: 'paytm' },
+  paytm: { label: 'Paytm', next: 'gpay' },
+};
+
 function getPreferredPayApp() {
-  return state.preferredPayApp === 'phonepe' ? 'phonepe' : 'gpay';
+  return PAY_APP_META[state.preferredPayApp] ? state.preferredPayApp : 'gpay';
+}
+
+function getPayAppLabel(appKey) {
+  return (PAY_APP_META[appKey] || PAY_APP_META.gpay).label;
+}
+
+function openShopQrSheet({ name, pa, rawQr, rawParams, pn, amount = 0 }) {
+  const payload = buildPayeeQRPayload({ name, pa, pn: pn || name, rawQr, rawParams });
+  if (!payload) {
+    showToast('Scan or paste this shop QR first');
+    return;
+  }
+  stopScanCamera();
+  ui.sheet = {
+    type: 'shop-qr',
+    name: name || pn || 'Campus Shop',
+    pa: pa || '',
+    payload,
+    amount: Math.max(0, Math.round(Number(amount) || 0)),
+    isSigned: hasSignedQrParam(payload),
+  };
+  openSheetOverlay();
 }
 
 function openPaySheet(preferredApp = null, initialMode = 'scan', autoStartCam = true) {
   const section = getActiveKeypadSection();
   const payees = state.savedPayees || [];
   const defaultPayee = payees[0] || null;
-  const resolvedApp = preferredApp === 'phonepe' || preferredApp === 'gpay'
+  const resolvedApp = PAY_APP_META[preferredApp]
     ? preferredApp
     : getPreferredPayApp();
   ui.sheet = {
@@ -1846,6 +1876,7 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
         bucketId: ui.sheet.draftBucket,
         tags: [...(ui.sheet.tags || [])],
         rawParams: parsed.rawParams || {},
+        rawQr: parsed.rawQr || (typeof rawText === 'string' && /^upi:\/\/pay\?/i.test(rawText.trim()) ? rawText.trim() : ''),
         scannedAt: new Date().toISOString(),
       });
       commitState(updated);
@@ -1869,13 +1900,14 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
   const autoLaunch = state.autoLaunchPayOnScan !== false;
   if (autoLaunch) {
     const appKey = getPreferredPayApp();
-    const appLabel = appKey === 'gpay' ? 'GPay' : 'PhonePe';
+    const appLabel = getPayAppLabel(appKey);
     const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
     const pa = parsed.pa || matched?.pa || '';
     const pn = parsed.pn || matched?.pn || matched?.name || '';
     const rawParams = (parsed.rawParams && Object.keys(parsed.rawParams).length)
       ? parsed.rawParams
       : (matched?.rawParams || {});
+    const rawQr = parsed.rawQr || matched?.rawQr || '';
     const note = String(ui.sheet.note || matched?.name || pn || 'UPI Payment').trim();
 
     // Save pendingPayment FIRST so the return banner survives iOS app switching!
@@ -1898,11 +1930,17 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
       amount,
       note,
       rawParams,
+      rawQr,
     });
+    const signedIntact = hasSignedQrParam(rawQr);
 
     render();
     renderSheet();
-    showToast(`Opening ${appLabel}${amount > 0 ? ` · ${formatINR(amount)}` : ''}…`);
+    showToast(
+      signedIntact && amount > 0
+        ? `Opening signed QR untouched — enter ${formatINR(amount)} in ${appLabel}`
+        : `Opening ${appLabel}${amount > 0 ? ` · ${formatINR(amount)}` : ''}…`
+    );
     launchUpiApp(url);
     return true;
   }
@@ -1922,9 +1960,9 @@ function renderPaySheet() {
   const amtSuffix = amtNum > 0 ? ` ${formatINR(amtNum)}` : '';
 
   const preferredApp = getPreferredPayApp();
-  const preferredLabel = preferredApp === 'gpay' ? 'GPay' : 'PhonePe';
-  const otherApp = preferredApp === 'gpay' ? 'phonepe' : 'gpay';
-  const otherLabel = otherApp === 'gpay' ? 'GPay' : 'PhonePe';
+  const preferredLabel = getPayAppLabel(preferredApp);
+  const otherApp = PAY_APP_META[preferredApp].next;
+  const otherLabel = getPayAppLabel(otherApp);
   const autoLaunch = state.autoLaunchPayOnScan !== false;
   const savedChipPool = payees.filter((p) => (p.pa || '').trim().length > 0);
   const chipList = savedChipPool.length ? savedChipPool : payees.slice(0, 6);
@@ -2027,6 +2065,7 @@ function renderPaySheet() {
               <span class="payee-meta">${esc(BUCKET_MAP[p.bucketId]?.shortName || p.bucketId)} · ${p.pa ? esc(p.pa) : 'No UPI ID yet'}</span>
             </div>
             <span class="payee-badge ${badgeCls}">${esc(badge)}</span>
+            ${(p.pa || p.rawQr) ? `<button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-show-saved-qr" data-id="${esc(p.id)}" aria-label="Show QR for ${esc(p.name)}">${icon('qr', 14)}</button>` : ''}
             <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-edit-payee" data-id="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">${icon('edit', 14)}</button>
             <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-delete-payee" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 14)}</button>
           </div>
@@ -2107,9 +2146,14 @@ function renderPaySheet() {
         <input id="pay-note-input" type="text" class="input mt-8" style="min-height:44px;font-size:13.5px;" placeholder="Note (optional)" value="${esc(s.note)}" autocomplete="off">
       </div>
       ${payActionRowHtml}
+      ${(copyPaTarget || scanned?.parsed?.rawQr || selected?.rawQr) ? `
+        <div class="pay-fallback-row">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pay-copy-open" data-app="${preferredApp}">${icon('copy', 14)} Copy ID &amp; Open ${esc(preferredLabel)}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="pay-show-qr" aria-label="Show saved shop QR">${icon('qr', 14)} Shop QR</button>
+        </div>
+      ` : ''}
       ${prefToggleHtml}
-      ${copyPaTarget ? `<button type="button" class="btn btn-secondary btn-sm btn-block" style="min-height:42px;" data-action="pay-copy-pa" data-pa="${esc(copyPaTarget)}">${icon('copy', 14)} Copy UPI ID (${esc(copyPaTarget)})</button>` : ''}
-      <div class="npci-note">Verified merchant QRs (<code>mc</code>/<code>tr</code>/<code>sign</code>) open pre-filled. For personal UPI IDs, NPCI may block unsigned amounts — use <strong>Copy UPI ID</strong> if prompted.</div>
+      <div class="npci-note">Signed standee QRs (<code>sign=</code>) open <strong>untouched</strong> to prevent NPCI errors — type the amount inside ${esc(preferredLabel)}. For GPay iOS blocks, use <strong>Copy ID &amp; Open</strong> or save the <strong>Shop QR</strong> for Gallery scan.</div>
     `;
 
   sheetEl.innerHTML = `
@@ -2321,6 +2365,36 @@ function renderSheet() {
 
   if (ui.sheet.type === 'pay') {
     renderPaySheet();
+    return;
+  }
+
+  if (ui.sheet.type === 'shop-qr') {
+    const q = ui.sheet;
+    let qrSvg = '';
+    try {
+      qrSvg = renderQRSVG(q.payload, 224);
+    } catch {
+      qrSvg = '<div class="muted" style="font-size:12px;">QR payload too long to render.</div>';
+    }
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+        <h2 id="sheet-title" class="sheet-title">Saved Shop QR</h2>
+        <span style="min-width:56px;"></span>
+      </div>
+      <div class="sheet-body">
+        <div class="shop-qr-stage" id="shop-qr-stage">
+          <div class="shop-qr-title">${esc(q.name)}</div>
+          ${qrSvg}
+          ${q.pa ? `<div class="shop-qr-vpa">${esc(q.pa)}</div>` : ''}
+          <div style="font-size:11px;color:#6B6A66;">${q.isSigned ? 'Signed merchant QR (preserved verbatim)' : 'Standard UPI QR'} · Safe in Dark Mode</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" style="min-height:48px;border-radius:999px;" data-action="shop-qr-download">${icon('download', 16)} Save QR Image for Gallery Scan</button>
+        ${q.pa ? `<button type="button" class="btn btn-secondary btn-block btn-sm" style="min-height:44px;border-radius:999px;" data-action="pay-copy-pa" data-pa="${esc(q.pa)}">${icon('copy', 14)} Copy UPI ID (${esc(q.pa)})</button>` : ''}
+        <div class="npci-note">In <strong>GPay / PhonePe / Paytm</strong>, tap <strong>Scan QR → Upload from gallery</strong> and select this saved image — works even on strict signed standees.</div>
+      </div>
+    `;
     return;
   }
 
@@ -3047,7 +3121,8 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'pay-set-app': {
-      const appKey = actionEl.dataset.app === 'phonepe' ? 'phonepe' : 'gpay';
+      const requested = actionEl.dataset.app;
+      const appKey = PAY_APP_META[requested] ? requested : 'gpay';
       state = { ...state, preferredPayApp: appKey };
       saveState(state);
       if (ui.sheet?.type === 'pay') {
@@ -3142,6 +3217,7 @@ document.addEventListener('click', async (e) => {
         bucketId,
         tags: [...(ui.sheet.tags || [])],
         rawParams: parsed.rawParams || {},
+        rawQr: parsed.rawQr || ui.sheet.draftQr || '',
         scannedAt: new Date().toISOString(),
       });
       commitState(updated);
@@ -3281,7 +3357,7 @@ document.addEventListener('click', async (e) => {
       const suf = nextAmt > 0 ? ` ${formatINR(nextAmt)}` : '';
       const primaryBtn = document.getElementById('pay-primary-btn');
       if (primaryBtn) {
-        const lbl = getPreferredPayApp() === 'gpay' ? 'GPay' : 'PhonePe';
+        const lbl = getPayAppLabel(getPreferredPayApp());
         primaryBtn.textContent = `Pay${suf} via ${lbl}`;
       }
       break;
@@ -3291,10 +3367,127 @@ document.addEventListener('click', async (e) => {
       copyToClipboard(actionEl.dataset.pa || '', 'Copied UPI ID — paste in PhonePe/GPay if NPCI blocks unsigned link');
       break;
 
+    case 'pay-copy-open': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const appKey = PAY_APP_META[actionEl.dataset.app] ? actionEl.dataset.app : getPreferredPayApp();
+      const appLabel = getPayAppLabel(appKey);
+      const scanned = ui.sheet.scannedQR;
+      const payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
+      const pa = scanned?.parsed?.pa || payee?.pa || '';
+      const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
+      const note = String(ui.sheet.note || payee?.name || 'UPI Payment').trim();
+
+      if (pa) {
+        copyToClipboard(pa, `Copied ${pa} — paste inside ${appLabel}`);
+      }
+      if (amount > 0) {
+        commitState(setPendingPayment(state, {
+          amount,
+          payeeName: payee?.name || scanned?.parsed?.pn || note,
+          pa,
+          bucketId: payee?.bucketId || ui.sheet.bucketId || 'campus',
+          note,
+          tags: payee?.tags?.length ? [...payee.tags] : [...(ui.sheet.tags || [])],
+          app: appLabel,
+        }));
+      }
+      const bareUrl = buildUpiPaymentURL({ app: appKey, pa: '' });
+      closeSheet();
+      render();
+      launchUpiApp(bareUrl);
+      break;
+    }
+
+    case 'pay-show-qr': {
+      if (!ui.sheet || ui.sheet.type !== 'pay') return;
+      const scanned = ui.sheet.scannedQR;
+      const payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
+      openShopQrSheet({
+        name: scanned?.matchedPayee?.name || payee?.name || ui.sheet.draftName || scanned?.parsed?.pn || 'Campus Shop',
+        pa: scanned?.parsed?.pa || payee?.pa || '',
+        pn: scanned?.parsed?.pn || payee?.pn || '',
+        rawQr: scanned?.parsed?.rawQr || payee?.rawQr || '',
+        rawParams: scanned?.parsed?.rawParams || payee?.rawParams || {},
+        amount: ui.sheet.amount,
+      });
+      break;
+    }
+
+    case 'pay-show-saved-qr': {
+      const payee = (state.savedPayees || []).find((p) => p.id === actionEl.dataset.id);
+      if (!payee) return;
+      openShopQrSheet({
+        name: payee.name,
+        pa: payee.pa,
+        pn: payee.pn,
+        rawQr: payee.rawQr || '',
+        rawParams: payee.rawParams || {},
+        amount: ui.kpTrayTotal || 0,
+      });
+      break;
+    }
+
+    case 'shop-qr-download': {
+      const stage = document.getElementById('shop-qr-stage');
+      const svgEl = stage?.querySelector('svg');
+      if (!svgEl || !ui.sheet || ui.sheet.type !== 'shop-qr') return;
+      try {
+        const xml = new XMLSerializer().serializeToString(svgEl);
+        const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        const titleText = ui.sheet.name || 'Campus Shop QR';
+        const vpaText = ui.sheet.pa || '';
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 720;
+          canvas.height = 820;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = '#141413';
+          ctx.font = 'bold 34px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(titleText, 360, 72);
+          ctx.drawImage(img, 80, 108, 560, 560);
+          if (vpaText) {
+            ctx.fillStyle = '#575652';
+            ctx.font = '22px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.fillText(vpaText, 360, 728);
+          }
+          ctx.fillStyle = '#8E8D89';
+          ctx.font = '18px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.fillText('Money OS · Scan via Gallery', 360, 774);
+          URL.revokeObjectURL(url);
+          canvas.toBlob((blob) => {
+            if (!blob) return;
+            const pngUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = pngUrl;
+            a.download = `${titleText.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'shop'}-qr.png`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
+            showToast('Saved QR PNG — upload from gallery in GPay/PhonePe');
+          }, 'image/png');
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          showToast('Could not export QR image');
+        };
+        img.src = url;
+      } catch {
+        showToast('Could not export QR image');
+      }
+      break;
+    }
+
     case 'pay-launch': {
       if (!ui.sheet || ui.sheet.type !== 'pay') return;
-      const appKey = actionEl.dataset.app === 'gpay' ? 'gpay' : 'phonepe';
-      const appLabel = appKey === 'gpay' ? 'GPay' : 'PhonePe';
+      const requested = actionEl.dataset.app;
+      const appKey = PAY_APP_META[requested] ? requested : getPreferredPayApp();
+      const appLabel = getPayAppLabel(appKey);
       const scanned = ui.sheet.scannedQR;
       let payee = (state.savedPayees || []).find((p) => p.id === ui.sheet.selectedPayeeId) || null;
       const amount = Math.max(0, Math.round(Number(ui.sheet.amount) || 0));
@@ -3312,6 +3505,7 @@ document.addEventListener('click', async (e) => {
           bucketId,
           tags: [...(ui.sheet.tags || [])],
           rawParams: parsed.rawParams || {},
+          rawQr: parsed.rawQr || ui.sheet.draftQr || '',
           scannedAt: new Date().toISOString(),
         });
         commitState(updated);
@@ -3323,6 +3517,7 @@ document.addEventListener('click', async (e) => {
       const rawParams = (scanned?.parsed?.rawParams && Object.keys(scanned.parsed.rawParams).length)
         ? scanned.parsed.rawParams
         : (payee?.rawParams || {});
+      const rawQr = scanned?.parsed?.rawQr || payee?.rawQr || '';
       const note = String(ui.sheet.note || payee?.name || pn || 'UPI Payment').trim();
 
       // Save pendingPayment FIRST so the return banner survives iOS app switching!
@@ -3345,10 +3540,15 @@ document.addEventListener('click', async (e) => {
         amount,
         note,
         rawParams,
+        rawQr,
       });
+      const signedIntact = hasSignedQrParam(rawQr);
 
       closeSheet();
       render();
+      if (signedIntact && amount > 0) {
+        showToast(`Opening signed QR untouched — enter ${formatINR(amount)} in ${appLabel}`);
+      }
       launchUpiApp(url);
       break;
     }
@@ -4173,6 +4373,7 @@ document.addEventListener('submit', async (e) => {
       smsAliases,
       scannedAt: ui.sheet.scannedQR ? new Date().toISOString() : null,
       rawParams: ui.sheet.draftRawParams || {},
+      rawQr: /^upi:\/\/pay\?/i.test((ui.sheet.draftQr || '').trim()) ? ui.sheet.draftQr.trim() : '',
     });
     commitState(updated);
     const saved = (state.savedPayees || []).find((p) => p.name === name && p.pa === rawPa) || state.savedPayees[0];
@@ -4264,7 +4465,7 @@ document.addEventListener('input', (e) => {
       const suf = n > 0 ? ` ${formatINR(n)}` : '';
       const primaryBtn = document.getElementById('pay-primary-btn');
       if (primaryBtn) {
-        const lbl = getPreferredPayApp() === 'gpay' ? 'GPay' : 'PhonePe';
+        const lbl = getPayAppLabel(getPreferredPayApp());
         primaryBtn.textContent = `Pay${suf} via ${lbl}`;
       }
     } else if (id === 'pay-note-input') {
@@ -4303,6 +4504,36 @@ document.addEventListener('input', (e) => {
     }
     return;
   }
+  if (ui.sheet.type === 'shop-qr') {
+    const q = ui.sheet;
+    let qrSvg = '';
+    try {
+      qrSvg = renderQRSVG(q.payload, 224);
+    } catch {
+      qrSvg = '<div class="muted" style="font-size:12px;">QR payload too long to render.</div>';
+    }
+    sheetEl.innerHTML = `
+      <div class="sheet-grab"></div>
+      <div class="sheet-header">
+        <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+        <h2 id="sheet-title" class="sheet-title">Saved Shop QR</h2>
+        <span style="min-width:56px;"></span>
+      </div>
+      <div class="sheet-body">
+        <div class="shop-qr-stage" id="shop-qr-stage">
+          <div class="shop-qr-title">${esc(q.name)}</div>
+          ${qrSvg}
+          ${q.pa ? `<div class="shop-qr-vpa">${esc(q.pa)}</div>` : ''}
+          <div style="font-size:11px;color:#6B6A66;">${q.isSigned ? 'Signed merchant QR (preserved verbatim)' : 'Standard UPI QR'} · Safe in Dark Mode</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" style="min-height:48px;border-radius:999px;" data-action="shop-qr-download">${icon('download', 16)} Save QR Image for Gallery Scan</button>
+        ${q.pa ? `<button type="button" class="btn btn-secondary btn-block btn-sm" style="min-height:44px;border-radius:999px;" data-action="pay-copy-pa" data-pa="${esc(q.pa)}">${icon('copy', 14)} Copy UPI ID (${esc(q.pa)})</button>` : ''}
+        <div class="npci-note">In <strong>GPay / PhonePe / Paytm</strong>, tap <strong>Scan QR → Upload from gallery</strong> and select this saved image — works even on strict signed standees.</div>
+      </div>
+    `;
+    return;
+  }
+
   if (ui.sheet.type === 'upi') {
     if (id === 'upi-raw-input') ui.sheet.rawText = e.target.value;
     else if (id === 'sync-token-input') ui.sheet.tokenDraft = e.target.value;

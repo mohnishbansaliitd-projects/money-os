@@ -68,6 +68,7 @@ export function parseUpiQRString(raw) {
       am,
       tn,
       rawParams,
+      rawQr: /^upi:\/\/pay\?/i.test(trimmed) ? trimmed : '',
       isMerchantLikely,
     };
   }
@@ -80,6 +81,7 @@ export function parseUpiQRString(raw) {
       am: null,
       tn: '',
       rawParams: {},
+      rawQr: '',
       isMerchantLikely: /^(?:paytmqr|merchant|bharatpe|q\d)/i.test(trimmed),
     };
   }
@@ -155,6 +157,20 @@ export function guessBucketFromQR(parsedQR) {
   };
 }
 
+const PAY_APP_SCHEMES = {
+  gpay: { bare: 'tez://', pay: 'tez://upi/pay?' },
+  phonepe: { bare: 'phonepe://', pay: 'phonepe://pay?' },
+  paytm: { bare: 'paytmmp://', pay: 'paytmmp://pay?' },
+};
+
+export function hasSignedQrParam(rawQr) {
+  if (typeof rawQr !== 'string') return false;
+  const trimmed = rawQr.trim();
+  if (!/^upi:\/\/pay\?/i.test(trimmed)) return false;
+  const query = trimmed.slice(trimmed.indexOf('?') + 1);
+  return /(?:^|&)sign=[^&]+/i.test(query);
+}
+
 export function buildUpiPaymentURL({
   app = 'phonepe',
   pa = '',
@@ -162,12 +178,23 @@ export function buildUpiPaymentURL({
   amount = 0,
   note = '',
   rawParams = {},
+  rawQr = '',
+  preserveSigned = true,
 } = {}) {
-  const isGPay = String(app || 'phonepe').toLowerCase() === 'gpay';
-  const cleanPa = String(pa || '').trim();
+  const key = String(app || 'phonepe').toLowerCase();
+  const scheme = PAY_APP_SCHEMES[key] || PAY_APP_SCHEMES.phonepe;
+  const cleanRawQr = typeof rawQr === 'string' ? rawQr.trim() : '';
 
+  // Untouched signed merchant QR mode: swap ONLY the scheme prefix so NPCI
+  // cryptographic signatures (sign=) are never invalidated by mutating am/tn/order.
+  if (preserveSigned !== false && hasSignedQrParam(cleanRawQr)) {
+    const query = cleanRawQr.slice(cleanRawQr.indexOf('?') + 1);
+    return scheme.pay + query;
+  }
+
+  const cleanPa = String(pa || '').trim();
   if (!cleanPa) {
-    return isGPay ? 'tez://' : 'phonepe://';
+    return scheme.bare;
   }
 
   const params = new URLSearchParams();
@@ -195,9 +222,34 @@ export function buildUpiPaymentURL({
     }
   }
 
-  // Prefer %20 over + for broad PhonePe/GPay iOS parser compatibility
+  // Prefer %20 over + for broad PhonePe/GPay/Paytm iOS parser compatibility
   const query = params.toString().replace(/\+/g, '%20');
-  return (isGPay ? 'tez://upi/pay?' : 'phonepe://pay?') + query;
+  return scheme.pay + query;
+}
+
+export function buildPayeeQRPayload(payee) {
+  if (!payee || typeof payee !== 'object') return '';
+  const rawQr = typeof payee.rawQr === 'string' ? payee.rawQr.trim() : '';
+  if (/^upi:\/\/pay\?/i.test(rawQr)) {
+    return rawQr;
+  }
+  const cleanPa = String(payee.pa || '').trim();
+  if (!cleanPa) return '';
+
+  const params = new URLSearchParams();
+  params.set('pa', cleanPa);
+  const cleanPn = String(payee.pn || payee.name || '').trim();
+  if (cleanPn) params.set('pn', cleanPn);
+  params.set('cu', 'INR');
+  if (payee.rawParams && typeof payee.rawParams === 'object' && !Array.isArray(payee.rawParams)) {
+    for (const [k, v] of Object.entries(payee.rawParams)) {
+      if (RESERVED_LINK_KEYS.has(k.toLowerCase())) continue;
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        params.set(k, String(v).trim());
+      }
+    }
+  }
+  return `upi://pay?${params.toString().replace(/\+/g, '%20')}`;
 }
 
 export function formatPayeeBadge(payee) {

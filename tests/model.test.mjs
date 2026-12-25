@@ -81,6 +81,8 @@ import {
 
 import {
   buildUpiPaymentURL,
+  buildPayeeQRPayload,
+  hasSignedQrParam,
   findSavedPayeeByQR,
   formatPayeeBadge,
   guessBucketFromQR,
@@ -1174,8 +1176,9 @@ test('v9 device-local scan-pay prefs (preferredPayApp, autoLaunchPayOnScan) & tr
   // Normalization: valid 'phonepe', invalid fallback 'gpay', non-boolean defaults to true
   assert.equal(validateAndNormalizeState({ preferredPayApp: 'phonepe', autoLaunchPayOnScan: false }).preferredPayApp, 'phonepe');
   assert.equal(validateAndNormalizeState({ preferredPayApp: 'phonepe', autoLaunchPayOnScan: false }).autoLaunchPayOnScan, false);
-  assert.equal(validateAndNormalizeState({ preferredPayApp: 'paytm', autoLaunchPayOnScan: 'yes' }).preferredPayApp, 'gpay');
-  assert.equal(validateAndNormalizeState({ preferredPayApp: 'paytm', autoLaunchPayOnScan: 'yes' }).autoLaunchPayOnScan, true);
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'venmo', autoLaunchPayOnScan: 'yes' }).preferredPayApp, 'gpay');
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'venmo', autoLaunchPayOnScan: 'yes' }).autoLaunchPayOnScan, true);
+  assert.equal(validateAndNormalizeState({ preferredPayApp: 'paytm' }).preferredPayApp, 'paytm');
 
   // Device-local preservation in mergeStates even when remote is newer
   const local = validateAndNormalizeState({
@@ -1216,4 +1219,82 @@ test('v9 device-local scan-pay prefs (preferredPayApp, autoLaunchPayOnScan) & tr
   });
   assert.ok(ppUrl.startsWith('phonepe://pay?'));
   assert.match(ppUrl, /tr=ORD_20261224_99/);
+});
+
+test('v10.2 merchant-safe signed rawQr preservation, Paytm deep-link, rawQr persistence & buildPayeeQRPayload', () => {
+  // Bare Paytm launcher & full pay URL
+  assert.equal(buildUpiPaymentURL({ app: 'paytm', pa: '' }), 'paytmmp://');
+  const paytmUnsigned = buildUpiPaymentURL({
+    app: 'paytm',
+    pa: 'shop@okaxis',
+    pn: 'Tea Stall',
+    amount: 35,
+    note: 'Chai',
+  });
+  assert.ok(paytmUnsigned.startsWith('paytmmp://pay?'));
+  assert.match(paytmUnsigned, /am=35\.00/);
+  assert.match(paytmUnsigned, /tn=Chai/);
+
+  // Signed merchant QR MUST remain 100% untouched (no added/mutated am or tn)
+  const signedRaw =
+    'upi://pay?pa=paytmqr281005@paytm&pn=Night%20Mess&mc=5812&mode=02&orgid=159761&sign=MEUCIQDxyz987';
+  const parsedSigned = parseUpiQRString(signedRaw);
+  assert.equal(parsedSigned.rawQr, signedRaw);
+  assert.equal(hasSignedQrParam(parsedSigned.rawQr), true);
+
+  for (const [app, prefix] of [
+    ['gpay', 'tez://upi/pay?'],
+    ['phonepe', 'phonepe://pay?'],
+    ['paytm', 'paytmmp://pay?'],
+  ]) {
+    const out = buildUpiPaymentURL({
+      app,
+      pa: parsedSigned.pa,
+      pn: parsedSigned.pn,
+      amount: 120,
+      note: 'Custom Note',
+      rawParams: parsedSigned.rawParams,
+      rawQr: parsedSigned.rawQr,
+    });
+    assert.equal(out, prefix + signedRaw.slice('upi://pay?'.length));
+    assert.doesNotMatch(out, /[?&]am=/);
+    assert.doesNotMatch(out, /[?&]tn=/);
+  }
+
+  // Unsigned rawQr still accepts injected amount/note
+  const unsignedRaw = 'upi://pay?pa=nescafe.iitd@okaxis&pn=Nescafe&mc=5812';
+  assert.equal(hasSignedQrParam(unsignedRaw), false);
+  const injected = buildUpiPaymentURL({
+    app: 'phonepe',
+    pa: 'nescafe.iitd@okaxis',
+    pn: 'Nescafe',
+    amount: 40,
+    note: 'Coffee',
+    rawQr: unsignedRaw,
+  });
+  assert.match(injected, /am=40\.00/);
+  assert.match(injected, /tn=Coffee/);
+
+  // Persist rawQr in upsertSavedPayee + validateAndNormalizeState + buildPayeeQRPayload
+  let st = createEmptyState(20000, new Date(2026, 11, 25));
+  st = upsertSavedPayee(st, {
+    id: 'p_signed',
+    name: 'Night Mess',
+    pa: parsedSigned.pa,
+    pn: parsedSigned.pn,
+    bucketId: 'campus',
+    rawParams: parsedSigned.rawParams,
+    rawQr: parsedSigned.rawQr,
+  });
+  const norm = validateAndNormalizeState(JSON.parse(JSON.stringify(st)));
+  const saved = norm.savedPayees.find((p) => p.id === 'p_signed');
+  assert.equal(saved.rawQr, signedRaw);
+  assert.equal(buildPayeeQRPayload(saved), signedRaw);
+
+  // Bare saved payee synthesizes standard upi://pay?pa=... payload
+  assert.equal(
+    buildPayeeQRPayload({ name: 'SDA Momos', pa: 'sda@okaxis', pn: 'SDA Momos' }),
+    'upi://pay?pa=sda%40okaxis&pn=SDA%20Momos&cu=INR'
+  );
+  assert.equal(buildPayeeQRPayload({ name: 'Empty', pa: '' }), '');
 });
