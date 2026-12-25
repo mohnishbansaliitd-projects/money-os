@@ -102,6 +102,15 @@ import {
   parseStatementCSV,
 } from '../src/upi_parser.js';
 
+import {
+  WIDGET_MENU_BUCKETS,
+  WIDGET_PRESETS,
+  buildFocusPadUrl,
+  buildQuickAddUrl,
+  buildScanPayUrl,
+  generateScriptableWidgetCode,
+} from '../src/widget_kit.js';
+
 const sumValues = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
 
 test('10 IITD buckets, ID groups, keypad sections, presets, and tags match v2 spec', () => {
@@ -1297,4 +1306,79 @@ test('v10.2 merchant-safe signed rawQr preservation, Paytm deep-link, rawQr pers
     'upi://pay?pa=sda%40okaxis&pn=SDA%20Momos&cu=INR'
   );
   assert.equal(buildPayeeQRPayload({ name: 'Empty', pa: '' }), '');
+});
+
+test('v11 zero-SMS widget deep links, URL builders, and Scriptable generator', () => {
+  const ref = new Date(2026, 11, 25);
+
+  // Unsorted flag on ?add=
+  const unsortedAdd = parseDeepLinkParams('?add=70&bucket=sda&note=SDA%20Momos&unsorted=1&auto=1', ref);
+  assert.equal(unsortedAdd.kind, 'add');
+  assert.equal(unsortedAdd.amount, 70);
+  assert.equal(unsortedAdd.bucketId, 'sda');
+  assert.equal(unsortedAdd.note, 'SDA Momos');
+  assert.equal(unsortedAdd.unsorted, true);
+  assert.equal(unsortedAdd.auto, true);
+
+  // Unsorted default note
+  const dumpAdd = parseDeepLinkParams('?add=40&unsorted=1&auto=1', ref);
+  assert.equal(dumpAdd.kind, 'add');
+  assert.equal(dumpAdd.note, 'Quick Dump');
+  assert.equal(dumpAdd.unsorted, true);
+
+  // ?focus=pad and ?quick=1
+  const padLink = parseDeepLinkParams('?focus=pad&section=nescafe&unsorted=1', ref);
+  assert.deepEqual(padLink, { kind: 'focus-pad', section: 'nescafe', unsorted: true, amount: 0 });
+  const padBadSec = parseDeepLinkParams('?focus=pad&section=bogus&amount=120', ref);
+  assert.deepEqual(padBadSec, { kind: 'focus-pad', section: null, unsorted: false, amount: 120 });
+  const quickLink = parseDeepLinkParams('?quick=1', ref);
+  assert.deepEqual(quickLink, { kind: 'focus-pad', section: null, unsorted: false, amount: 0 });
+
+  // ?scan=1
+  const scanLink = parseDeepLinkParams('?scan=1&app=paytm', ref);
+  assert.deepEqual(scanLink, { kind: 'scan-pay', app: 'paytm' });
+  const scanInvalidApp = parseDeepLinkParams('?scan=true&app=unknown', ref);
+  assert.deepEqual(scanInvalidApp, { kind: 'scan-pay', app: null });
+
+  // URL builders never emit ?sms=
+  const base = 'https://mohnishbansaliitd-projects.github.io/money-os/';
+  assert.equal(WIDGET_PRESETS.length, 4);
+  assert.equal(WIDGET_MENU_BUCKETS.length, 7);
+
+  const tplUrl = buildQuickAddUrl(base, {
+    amount: '[Provided Input]',
+    bucketId: 'campus',
+    note: 'Night Mess',
+    tags: ['night-mess', 'campus'],
+    auto: true,
+  });
+  assert.equal(
+    tplUrl,
+    `${base}?add=[Provided Input]&bucket=campus&note=Night+Mess&tags=night-mess,campus&auto=1`
+  );
+  assert.doesNotMatch(tplUrl, /sms=/);
+
+  const focusUrl = buildFocusPadUrl(base, { section: 'sda', unsorted: true });
+  assert.equal(focusUrl, `${base}?focus=pad&section=sda&unsorted=1`);
+  assert.doesNotMatch(focusUrl, /sms=/);
+
+  const scanUrl = buildScanPayUrl(base, { app: 'gpay' });
+  assert.equal(scanUrl, `${base}?scan=1&app=gpay`);
+  assert.doesNotMatch(scanUrl, /sms=/);
+
+  // Scriptable generator produces valid JS (top-level await supported natively in Scriptable)
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const script = generateScriptableWidgetCode({
+    baseUrl: base,
+    theme: 'dark',
+    repo: 'user/money-os-data',
+    file: 'money-os-data.json',
+  });
+  assert.doesNotThrow(() => new AsyncFunction(script));
+  assert.match(script, /const GITHUB_TOKEN = "";/);
+  assert.match(script, /accessoryCircular/);
+  assert.match(script, /accessoryRectangular/);
+  assert.match(script, /fam === "small"/);
+  assert.match(script, /buildMedium/);
+  assert.doesNotMatch(script, /\?sms=/);
 });

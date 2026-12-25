@@ -80,6 +80,15 @@ import {
 } from './upi_parser.js';
 
 import {
+  WIDGET_PRESETS,
+  WIDGET_MENU_BUCKETS,
+  buildQuickAddUrl,
+  buildFocusPadUrl,
+  buildScanPayUrl,
+  generateScriptableWidgetCode,
+} from './widget_kit.js';
+
+import {
   DEFAULT_SYNC_REPO,
   DEFAULT_SYNC_FILE,
   getSyncConfig,
@@ -1610,6 +1619,15 @@ function openSettingsSheet() {
   openSheetOverlay();
 }
 
+function openWidgetSheet(initialTab = 'lockscreen') {
+  ui.sheet = {
+    type: 'widgets',
+    tab: initialTab === 'scriptable' || initialTab === 'privacy' ? initialTab : 'lockscreen',
+    widgetTheme: 'auto',
+  };
+  openSheetOverlay();
+}
+
 function openParentEditSheet(id) {
   const item = (state.parentAskItems || []).find((p) => p.id === id);
   if (!item) return;
@@ -2180,12 +2198,19 @@ function renderUpiSheet() {
   const smsShortcutUrl = `${baseUrl}?sms=[Shortcut Input]&auto=${autoFlag}`;
   const quickShortcutUrl = `${baseUrl}?add=170&bucket=campus&note=Night+Mess&tags=night-mess&auto=1`;
   const selectedCount = (s.items || []).filter((i) => i.selected).length;
+  const zeroSmsBanner = `
+    <div class="widget-banner">
+      <span>100% optional — prefer Lock Screen Widgets for Zero-SMS logging.</span>
+      <button type="button" class="widget-banner-btn" data-action="open-widget-sheet">Open Widgets →</button>
+    </div>
+  `;
 
   let bodyHtml = '';
   let footerHtml = '';
 
   if (s.mode === 'shortcut') {
     bodyHtml = `
+      ${zeroSmsBanner}
       <div class="shortcut-steps">
         <div class="shortcut-step">
           <div class="row-between" style="gap:6px;">
@@ -2285,6 +2310,7 @@ function renderUpiSheet() {
     }
   } else {
     bodyHtml = `
+      ${zeroSmsBanner}
       <div class="field">
         <span class="field-label">Paste SBI / ICICI Debit SMS (100% On-Device)</span>
         <textarea id="upi-raw-input" class="upi-textarea" placeholder="Paste SBI / ICICI debit SMS messages here (blank line separated or YYYY-MM-DD | SMS)…">${esc(s.rawText)}</textarea>
@@ -2357,9 +2383,251 @@ function renderUpiSheet() {
   `;
 }
 
+function renderWidgetSheet() {
+  const s = ui.sheet;
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const metrics = computeMonthMetrics(state, state.activeMonth);
+  const safeRounded = Math.round(metrics.safeToSpendToday);
+  const safeStr = formatINR(safeRounded);
+  const daysLeft = metrics.daysRemaining;
+  const paceCls =
+    safeRounded < 0 || metrics.dailyRoutineRemaining < 0 || (metrics.overTodayBy || 0) > 0
+      ? 'is-terracotta'
+      : metrics.weeklyCampus?.status === 'watch'
+        ? 'is-amber'
+        : '';
+  const themeCls =
+    s.widgetTheme === 'dark' ? ' is-preview-dark' : s.widgetTheme === 'light' ? ' is-preview-light' : '';
+
+  const previewPresets = WIDGET_PRESETS.slice(0, 3);
+  const shortcutTemplateUrl = buildQuickAddUrl(baseUrl, {
+    amount: '[Provided Input]',
+    bucketId: 'campus',
+    note: 'Night Mess',
+    tags: ['night-mess', 'campus'],
+    auto: true,
+  });
+  const focusPadUrl = buildFocusPadUrl(baseUrl);
+  const scanPayUrl = buildScanPayUrl(baseUrl);
+
+  const previewStageHtml = `
+    <div class="widget-preview-stage" aria-label="Live widget previews">
+      <div class="widget-preview-label">
+        <span>Live Preview</span>
+        <span>Zero-SMS · Offline</span>
+      </div>
+      <div class="lock-mock-card" role="group" aria-label="iPhone Lock Screen widget preview">
+        <div class="lock-mock-time">9:41</div>
+        <div class="lock-mock-row">
+          <div class="lock-widget-rect">
+            <span class="lock-widget-eyebrow">Money OS · Safe Today</span>
+            <span class="lock-widget-val privacy-val">${esc(safeStr)}</span>
+            <span class="lock-widget-sub">${esc(daysLeft)}d left · Tap to log</span>
+          </div>
+          <button type="button" class="lock-widget-circ" data-action="widget-test-pad" aria-label="Test quick keypad">
+            <span class="lock-widget-circ-lbl">LOG</span>
+            <span class="lock-widget-circ-sym">₹</span>
+          </button>
+        </div>
+      </div>
+      <div class="home-widget-med${themeCls}" role="group" aria-label="Home Screen 4x2 widget preview">
+        <button type="button" class="home-widget-left" data-action="widget-test-pad">
+          <span class="home-widget-eyebrow">
+            <span class="home-widget-dot ${paceCls}"></span>
+            <span>Safe Today</span>
+          </span>
+          <span class="home-widget-val privacy-val">${esc(safeStr)}</span>
+          <span class="home-widget-sub">${esc(daysLeft)}d left</span>
+          <span class="home-widget-cta">Open keypad →</span>
+        </button>
+        <div class="home-widget-grid">
+          ${previewPresets.map((p) => `
+            <button type="button" class="home-widget-tile" data-action="widget-test-preset" data-preset="${esc(p.id)}" title="Tap to test-log ${esc(p.label)}">
+              <span class="home-widget-tile-name">${esc(p.label)}</span>
+              <span class="home-widget-tile-amt">${esc(formatINR(p.amount))}</span>
+            </button>
+          `).join('')}
+          <button type="button" class="home-widget-tile is-accent" data-action="widget-test-pad">
+            <span class="home-widget-tile-name">+ Custom</span>
+            <span class="home-widget-tile-amt">₹ Pad</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = '';
+  if (s.tab === 'scriptable') {
+    bodyHtml = `
+      <div class="settings-row">
+        <span class="field-label">Widget Theme (Scriptable JS)</span>
+        <div class="segmented" role="group" aria-label="Widget appearance">
+          <button type="button" class="seg-btn${s.widgetTheme === 'auto' ? ' active' : ''}" data-action="widget-theme" data-wtheme="auto">Auto</button>
+          <button type="button" class="seg-btn${s.widgetTheme === 'dark' ? ' active' : ''}" data-action="widget-theme" data-wtheme="dark">Obsidian Dark</button>
+          <button type="button" class="seg-btn${s.widgetTheme === 'light' ? ' active' : ''}" data-action="widget-theme" data-wtheme="light">Warm Paper</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <button type="button" class="btn btn-primary btn-sm" data-action="widget-copy-script">${icon('copy', 14)} Copy Scriptable JS</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="widget-download-script">${icon('download', 14)} Download .js</button>
+      </div>
+      <div class="shortcut-steps">
+        <div class="shortcut-step">
+          <strong>1. Install free Scriptable (iOS App Store)</strong>
+          <span class="muted">Zero Apple Developer fee, zero 7-day expiry, zero SMS access.</span>
+        </div>
+        <div class="shortcut-step">
+          <strong>2. Create Widget Script</strong>
+          <span class="muted">Open Scriptable → tap <strong>+</strong> → paste the copied JS → name it <strong>Money OS</strong>.</span>
+        </div>
+        <div class="shortcut-step">
+          <strong>3. Pin to Lock Screen or Home Screen</strong>
+          <span class="muted">Long-press Lock Screen or Home Screen → Add Widget → <strong>Scriptable</strong> (Circular, Rectangular, Small, or Medium) → choose <strong>Money OS</strong>.</span>
+        </div>
+        <div class="shortcut-step">
+          <strong>Zero-Token Offline Mode (Default)</strong>
+          <span class="muted"><code>GITHUB_TOKEN</code> starts empty so zero credentials or network calls run. Paste a read-only single-repo token locally inside Scriptable only if you want live <em>Safe Today</em> synced from <code>${esc(syncCfg?.repo || DEFAULT_SYNC_REPO)}</code>.</span>
+        </div>
+      </div>
+    `;
+  } else if (s.tab === 'privacy') {
+    bodyHtml = `
+      <div class="widget-privacy-list">
+        <div class="widget-privacy-item">
+          <div class="widget-privacy-icon">${icon('shield', 16)}</div>
+          <div class="widget-privacy-body">
+            <div class="widget-privacy-title">Zero SMS Reading</div>
+            <div class="widget-privacy-desc">Money OS never reads your Messages app, OTPs, credits, salary/allowance alerts, or bank balances.</div>
+          </div>
+        </div>
+        <div class="widget-privacy-item">
+          <div class="widget-privacy-icon">${icon('lock', 16)}</div>
+          <div class="widget-privacy-body">
+            <div class="widget-privacy-title">Clean Widget URLs Only</div>
+            <div class="widget-privacy-desc">Lock Screen &amp; Home Screen widgets only send <code>?add=50&amp;bucket=campus</code> or <code>?focus=pad</code> — never raw bank SMS text or account digits.</div>
+          </div>
+        </div>
+        <div class="widget-privacy-item">
+          <div class="widget-privacy-icon">${icon('smartphone', 16)}</div>
+          <div class="widget-privacy-body">
+            <div class="widget-privacy-title">100% On-Device Storage</div>
+            <div class="widget-privacy-desc">Static GitHub Pages PWA with zero backend server, zero database, zero trackers, and full offline logging.</div>
+          </div>
+        </div>
+        <div class="widget-privacy-item">
+          <div class="widget-privacy-icon">${icon('cloud', 16)}</div>
+          <div class="widget-privacy-body">
+            <div class="widget-privacy-title">Private Sync Strictly Optional</div>
+            <div class="widget-privacy-desc">Off by default. If you opt in, data syncs only to your own private GitHub repo (<code>money-os-data</code>) using a local token.</div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    bodyHtml = `
+      <div class="shortcut-steps">
+        <div class="shortcut-step">
+          <strong>1. Create “Log ₹” Shortcut (Zero Extra Apps)</strong>
+          <span class="muted">Open Apple <strong>Shortcuts</strong> → tap <strong>+</strong> → add:<br>
+            • <strong>Ask for Input</strong> → Type: <em>Number</em> (Prompt: “Amount ₹”)<br>
+            • <strong>Choose from Menu</strong> → add the 7 IITD buckets below<br>
+            • Under each item, add <strong>Open URLs</strong> with its clean URL</span>
+          <code class="shortcut-code">${esc(shortcutTemplateUrl)}</code>
+          <div class="row mt-8" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" data-action="copy-text" data-text="${esc(shortcutTemplateUrl)}">${icon('copy', 14)} Copy Template URL</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(focusPadUrl)}">${icon('copy', 14)} Open Keypad</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(scanPayUrl)}">${icon('scan', 14)} Scan Shop QR</button>
+          </div>
+        </div>
+        <div class="shortcut-step">
+          <strong>2. Pin to Lock Screen (iOS 18+)</strong>
+          <span class="muted">Long-press Lock Screen → <strong>Customize</strong> → Lock Screen Widget or Bottom Corner button → <strong>Shortcuts</strong> → <strong>Log ₹</strong>. Also works via Control Center, Action Button, or Back Tap.</span>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <span class="field-label">1-Tap Preset Links (Zero-SMS)</span>
+        <div class="widget-preset-list">
+          ${WIDGET_PRESETS.map((p) => {
+            const url = buildQuickAddUrl(baseUrl, {
+              amount: p.amount,
+              bucketId: p.bucketId,
+              note: p.note,
+              tags: p.tags,
+              auto: true,
+            });
+            return `
+              <div class="widget-preset-row">
+                <div class="widget-preset-meta">
+                  <span class="widget-preset-title">${esc(p.label)} · ${esc(formatINR(p.amount))}</span>
+                  <span class="widget-preset-sub">${esc(p.sub)} · ${esc(BUCKET_MAP[p.bucketId]?.shortName || p.bucketId)}</span>
+                </div>
+                <div class="widget-preset-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(url)}">Copy</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-action="widget-test-preset" data-preset="${esc(p.id)}">Test</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <span class="field-label">7-Bucket Menu URLs (for Choose from Menu)</span>
+        <div class="widget-preset-list">
+          ${WIDGET_MENU_BUCKETS.map((b) => {
+            const url = buildQuickAddUrl(baseUrl, {
+              amount: '[Provided Input]',
+              bucketId: b.bucketId,
+              note: b.note,
+              tags: b.tags,
+              auto: true,
+              unsorted: b.unsorted,
+            });
+            return `
+              <div class="widget-preset-row">
+                <div class="widget-preset-meta">
+                  <span class="widget-preset-title">${esc(b.label)}</span>
+                  <span class="widget-preset-sub">${b.unsorted ? 'Unsorted queue' : esc(BUCKET_MAP[b.bucketId]?.shortName || b.bucketId)} · auto=1</span>
+                </div>
+                <div class="widget-preset-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(url)}">${icon('copy', 13)} Copy</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+      <h2 id="sheet-title" class="sheet-title">Lock Screen &amp; Widgets</h2>
+      <span class="status-pill is-sage" style="font-size:10.5px;padding:3px 8px;flex-shrink:0;">Zero-SMS</span>
+    </div>
+    <div class="sheet-body">
+      ${previewStageHtml}
+      <div class="segmented" role="tablist" aria-label="Widget setup options">
+        <button type="button" class="seg-btn${s.tab === 'lockscreen' ? ' active' : ''}" data-action="widget-tab" data-tab="lockscreen">Lock Screen</button>
+        <button type="button" class="seg-btn${s.tab === 'scriptable' ? ' active' : ''}" data-action="widget-tab" data-tab="scriptable">Home Widget</button>
+        <button type="button" class="seg-btn${s.tab === 'privacy' ? ' active' : ''}" data-action="widget-tab" data-tab="privacy">Privacy</button>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
 function renderSheet() {
   if (!ui.sheet) {
     sheetEl.innerHTML = '';
+    return;
+  }
+
+  if (ui.sheet.type === 'widgets') {
+    renderWidgetSheet();
     return;
   }
 
@@ -2498,9 +2766,14 @@ function renderSheet() {
         </div>
 
         <div class="settings-row">
+          <span class="field-label">Lock Screen &amp; Home Widgets (Zero-SMS)</span>
+          <button type="button" class="btn btn-primary btn-sm btn-block" data-action="open-widget-sheet">${icon('layout', 15)} Set Up Lock Screen &amp; Widgets</button>
+        </div>
+
+        <div class="settings-row">
           <span class="field-label">Private GitHub Repo Sync (money-os-data)</span>
           <div class="grid-2">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('zap', 15)} UPI Catch-Up</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-upi-sheet">${icon('file-text', 15)} Manual Paste / CSV</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="${configured ? 'cloud-sync-now' : 'open-cloud-sheet'}">${icon(configured ? 'refresh' : 'cloud', 15)} ${configured ? 'Sync Now' : 'Cloud Sync'}</button>
           </div>
         </div>
@@ -4208,6 +4481,97 @@ document.addEventListener('click', async (e) => {
       copyToClipboard(actionEl.dataset.text || '', 'Copied to clipboard');
       break;
 
+    case 'open-widget-sheet':
+      openWidgetSheet(actionEl.dataset.tab || 'lockscreen');
+      break;
+
+    case 'widget-tab':
+      if (!ui.sheet || ui.sheet.type !== 'widgets') return;
+      ui.sheet.tab = actionEl.dataset.tab || 'lockscreen';
+      renderSheet();
+      break;
+
+    case 'widget-theme':
+      if (!ui.sheet || ui.sheet.type !== 'widgets') return;
+      ui.sheet.widgetTheme = actionEl.dataset.wtheme || 'auto';
+      renderSheet();
+      break;
+
+    case 'widget-copy-script': {
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const code = generateScriptableWidgetCode({
+        baseUrl,
+        theme: ui.sheet?.widgetTheme || 'auto',
+        repo: syncCfg?.repo || DEFAULT_SYNC_REPO,
+        file: syncCfg?.file || DEFAULT_SYNC_FILE,
+      });
+      copyToClipboard(code, 'Copied Scriptable widget JS');
+      break;
+    }
+
+    case 'widget-download-script': {
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const code = generateScriptableWidgetCode({
+        baseUrl,
+        theme: ui.sheet?.widgetTheme || 'auto',
+        repo: syncCfg?.repo || DEFAULT_SYNC_REPO,
+        file: syncCfg?.file || DEFAULT_SYNC_FILE,
+      });
+      try {
+        const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'MoneyOS_Widget.js';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Downloaded MoneyOS_Widget.js');
+      } catch {
+        showToast('Download failed — use Copy instead');
+      }
+      break;
+    }
+
+    case 'widget-test-preset': {
+      const preset = WIDGET_PRESETS.find((p) => p.id === actionEl.dataset.preset);
+      if (!preset) return;
+      const prev = cloneState(state);
+      commitState(addTransaction(state, {
+        amount: preset.amount,
+        bucketId: preset.bucketId,
+        note: preset.note,
+        tags: preset.tags.map((t) => (t.startsWith('#') ? t : `#${t}`)),
+        date: todayISO(),
+        source: 'deeplink',
+      }));
+      closeSheet();
+      ui.tab = 'today';
+      render();
+      scheduleCloudPush();
+      showToast(`Logged ${preset.note} · ${formatINR(preset.amount)}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'widget-test-pad':
+      closeSheet();
+      ui.tab = 'today';
+      ui.kpEditingAmt = false;
+      render();
+      requestAnimationFrame(() => {
+        const inp = document.getElementById('zen-pad-inline-input');
+        if (inp) {
+          inp.focus();
+          inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+      showToast('Keypad ready · Zero-SMS');
+      break;
+
     // --- Quick-Add / Edit / Wishlist Half-Sheet ---
     case 'close-sheet':
       closeSheet();
@@ -4705,6 +5069,7 @@ render();
           openUpiSheet(dl.sms, 'parse');
         }
       } else if (dl.kind === 'add') {
+        ui.tab = 'today';
         if (dl.auto) {
           const prev = cloneState(state);
           commitState(addTransaction(state, {
@@ -4712,12 +5077,13 @@ render();
             bucketId: dl.bucketId,
             note: dl.note,
             tags: dl.tags,
+            unsorted: Boolean(dl.unsorted),
             date: dl.date,
             source: 'deeplink',
           }));
           render();
           scheduleCloudPush();
-          showToast(`Logged ${dl.note} · ${formatINR(dl.amount)}`, () => {
+          showToast(`Logged ${dl.note} · ${formatINR(dl.amount)}${dl.unsorted ? ' (Unsorted)' : ''}`, () => {
             commitState(prev);
             render();
           });
@@ -4727,10 +5093,29 @@ render();
             bucketId: dl.bucketId,
             note: dl.note,
             tags: dl.tags,
+            unsorted: Boolean(dl.unsorted),
             date: dl.date,
             source: 'deeplink',
           });
         }
+      } else if (dl.kind === 'focus-pad') {
+        ui.tab = 'today';
+        if (dl.section) ui.kpSection = dl.section;
+        ui.kpUnsorted = Boolean(dl.unsorted);
+        ui.kpTrayTotal = dl.amount > 0 ? dl.amount : 0;
+        ui.kpTrayParts = dl.amount > 0 ? [dl.amount] : [];
+        ui.kpCustomTag = '';
+        ui.kpEditingAmt = false;
+        render();
+        requestAnimationFrame(() => {
+          const inp = document.getElementById('zen-pad-inline-input');
+          if (inp) inp.focus({ preventScroll: false });
+        });
+        showToast('Keypad ready · Zero-SMS');
+      } else if (dl.kind === 'scan-pay') {
+        ui.tab = 'today';
+        render();
+        openPaySheet(dl.app || null, 'scan', true);
       }
     }
 

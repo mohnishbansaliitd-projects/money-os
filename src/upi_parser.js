@@ -602,6 +602,18 @@ export function deduplicateParsed(parsedList, existingTxs = []) {
   });
 }
 
+const VALID_KEYPAD_SECTIONS = new Set([
+  'nightmess',
+  'nescafe',
+  'sda',
+  'commute',
+  'parties',
+  'essentials',
+  'subs',
+]);
+
+const VALID_PAY_APPS = new Set(['gpay', 'phonepe', 'paytm']);
+
 export function parseDeepLinkParams(searchString, refDate = new Date(), savedPayees = []) {
   if (!searchString || typeof searchString !== 'string') return null;
   const query = searchString.startsWith('?') ? searchString.slice(1) : searchString;
@@ -609,17 +621,7 @@ export function parseDeepLinkParams(searchString, refDate = new Date(), savedPay
 
   const params = new URLSearchParams(query);
   const auto = params.get('auto') === '1' || params.get('auto') === 'true';
-
-  const sms = params.get('sms');
-  if (sms && sms.trim()) {
-    const items = parseBankSMSText(sms, refDate, savedPayees);
-    return {
-      kind: 'sms',
-      sms: sms.trim(),
-      auto,
-      items,
-    };
-  }
+  const unsorted = params.get('unsorted') === '1' || params.get('unsorted') === 'true';
 
   const addRaw = params.get('add');
   if (addRaw !== null && addRaw.trim() !== '') {
@@ -628,7 +630,8 @@ export function parseDeepLinkParams(searchString, refDate = new Date(), savedPay
 
     const rawBucket = (params.get('bucket') || '').trim().toLowerCase();
     const bucketId = BUCKET_MAP[rawBucket] ? rawBucket : 'campus';
-    const note = (params.get('note') || BUCKET_MAP[bucketId].shortName).trim();
+    const rawNote = (params.get('note') || '').trim();
+    const note = rawNote || (unsorted ? 'Quick Dump' : BUCKET_MAP[bucketId].shortName);
     const tagsRaw = params.get('tags') || '';
     const tags = tagsRaw
       .split(',')
@@ -642,8 +645,45 @@ export function parseDeepLinkParams(searchString, refDate = new Date(), savedPay
       note,
       tags,
       auto,
+      unsorted,
       date: todayISO(refDate),
       source: 'deeplink',
+    };
+  }
+
+  const focusRaw = (params.get('focus') || '').trim().toLowerCase();
+  const quickFlag = params.get('quick') === '1' || params.get('quick') === 'true';
+  if (focusRaw === 'pad' || quickFlag) {
+    const rawSection = (params.get('section') || '').trim().toLowerCase();
+    const section = VALID_KEYPAD_SECTIONS.has(rawSection) ? rawSection : null;
+    const rawAmt = Math.round(Number(params.get('amount') || 0));
+    const amount = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 0;
+    return {
+      kind: 'focus-pad',
+      section,
+      unsorted,
+      amount,
+    };
+  }
+
+  const scanFlag = params.get('scan') === '1' || params.get('scan') === 'true';
+  if (scanFlag) {
+    const rawApp = (params.get('app') || '').trim().toLowerCase();
+    const app = VALID_PAY_APPS.has(rawApp) ? rawApp : null;
+    return {
+      kind: 'scan-pay',
+      app,
+    };
+  }
+
+  const sms = params.get('sms');
+  if (sms && sms.trim()) {
+    const items = parseBankSMSText(sms, refDate, savedPayees);
+    return {
+      kind: 'sms',
+      sms: sms.trim(),
+      auto,
+      items,
     };
   }
 
