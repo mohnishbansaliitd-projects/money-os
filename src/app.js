@@ -44,6 +44,13 @@ import {
   formatParentsWhatsAppList,
   upsertSavedPayee,
   deleteSavedPayee,
+  upsertStore,
+  deleteStore,
+  loadCampusPreset,
+  isPendingPaymentActive,
+  createPendingStoreIntent,
+  ingestExpenseSmsWithPendingMatch,
+  PENDING_PAYMENT_TTL_MS,
   setPendingPayment,
   confirmPendingPayment,
   cancelPendingPayment,
@@ -57,8 +64,15 @@ import {
 } from './model.js';
 
 import {
+  DEFAULT_CAMPUS_ID,
+  getCampusPreset,
+  listCampusPresets,
+} from './campus_presets.js';
+
+import {
   parseUpiQRString,
   buildUpiPaymentURL,
+  buildStoreHandoffURL,
   buildPayeeQRPayload,
   hasSignedQrParam,
   formatPayeeBadge,
@@ -74,6 +88,7 @@ import {
 import {
   SAMPLE_UPI_SMS,
   parseBankSMSText,
+  parseExpenseSMS,
   parseStatementCSV,
   deduplicateParsed,
   parseDeepLinkParams,
@@ -269,6 +284,7 @@ const ui = {
   shortcutAutoLog: true,
   sheet: null, // null | { type: 'tx'|'wishlist'|'upi'|'pay', ... }
   toastTimer: null,
+  pendingManualOpen: false,
   lastUndo: null,
 };
 
@@ -700,6 +716,137 @@ function renderMiniLogCard(metrics) {
   `;
 }
 
+function getOrderedCampusStores() {
+  const stores = Array.isArray(state.stores) ? [...state.stores] : [];
+  return stores.sort((a, b) => {
+    const aReady = (a.upiUriRaw || a.vpa) ? 1 : 0;
+    const bReady = (b.upiUriRaw || b.vpa) ? 1 : 0;
+    if (aReady !== bReady) return bReady - aReady;
+    const tc = (b.tapCount || 0) - (a.tapCount || 0);
+    if (tc !== 0) return tc;
+    const lu = String(b.lastUsedAt || '').localeCompare(String(a.lastUsedAt || ''));
+    if (lu !== 0) return lu;
+    return 0;
+  });
+}
+
+function renderCampusStoresCard() {
+  const ordered = getOrderedCampusStores();
+  const visible = ordered.slice(0, 6);
+  const readyCount = ordered.filter((s) => Boolean(s.upiUriRaw || s.vpa)).length;
+  const preferredLabel = getPayAppLabel(getPreferredPayApp());
+
+  const tilesHtml = visible.length
+    ? visible.map((store) => {
+        const isReady = Boolean(store.upiUriRaw || store.vpa);
+        const catLabel = BUCKET_MAP[store.category]?.shortName || store.category || 'Campus';
+        const isSigned = hasSignedQrParam(store.upiUriRaw || '');
+        const subRight = isReady ? (isSigned ? 'Signed' : preferredLabel) : 'Add QR';
+        return `
+          <button type="button" class="campus-store-tile${isReady ? ' is-ready' : ''}" data-action="store-quick-pay" data-id="${esc(store.id)}">
+            <div class="campus-store-tile-top">
+              <span class="campus-store-tile-name">${esc(store.name)}</span>
+              <span class="store-ready-dot${isReady ? ' is-ready' : ''}" aria-hidden="true"></span>
+            </div>
+            <div class="campus-store-tile-meta">
+              <span>${esc(catLabel)}</span>
+              <span>·</span>
+              <span class="${isReady ? 'campus-store-tile-badge' : ''}">${esc(subRight)}</span>
+            </div>
+          </button>
+        `;
+      }).join('')
+    : `<div class="muted" style="font-size:12px;grid-column:1 / -1;">No campus stores yet — tap <strong>Manage</strong> to upload a QR photo or load the IITD preset.</div>`;
+
+  return `
+    <section class="campus-stores-card" aria-label="Campus Store QR Directory">
+      <div class="campus-stores-head">
+        <div style="min-width:0;">
+          <div class="eyebrow" style="white-space:nowrap;">STORES · ${readyCount}/${ordered.length} READY</div>
+        </div>
+        <div class="campus-stores-actions">
+          <button type="button" class="campus-stores-link" data-action="open-sms-setup">${icon('zap', 12)} SMS Setup</button>
+          <button type="button" class="campus-stores-link" data-action="open-store-directory">${icon('qr', 12)} Manage</button>
+        </div>
+      </div>
+      <div class="campus-store-grid">${tilesHtml}</div>
+    </section>
+  `;
+}
+
+function renderPendingBanner() {
+  const pending = state.pendingPayment;
+  if (!pending) return '';
+
+  const storeName = pending.storeName || pending.payeeName || 'Shop';
+  const catLabel = BUCKET_MAP[pending.category || pending.bucketId]?.shortName || pending.category || pending.bucketId || 'Campus';
+  const appLabel = pending.app || 'GPay';
+  const active = isPendingPaymentActive(pending, Date.now(), PENDING_PAYMENT_TTL_MS);
+
+  if (Number(pending.amount) > 0 && pending.status !== 'awaiting_sms') {
+    return `
+      <div class="pending-pay-card" role="status">
+        <div class="pending-pay-top">
+          <div style="min-width:0;">
+            <div class="pending-pay-title">Paid ${esc(formatINR(pending.amount))} to ${esc(storeName)} via ${esc(appLabel)}?</div>
+            <div class="pending-pay-sub">${esc(catLabel)}${pending.note ? ` · ${esc(pending.note)}` : ''}${(pending.tags || []).length ? ` · ${esc(pending.tags.join(' '))}` : ''}</div>
+          </div>
+          <span class="status-pill is-sage">Pending</span>
+        </div>
+        <div class="pending-pay-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="pending-confirm">${icon('check', 14)} Confirm &amp; Log</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="pending-dismiss">Dismiss</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (!active) {
+    return `
+      <div class="pending-pay-card is-expired" role="status">
+        <div class="pending-pay-top">
+          <div style="min-width:0;">
+            <div class="pending-pay-title">Pending intent expired · ${esc(storeName)}</div>
+            <div class="pending-pay-sub">Next bank debit SMS will log as <strong>Unsorted</strong> for 1-tap triage.</div>
+          </div>
+          <span class="status-pill is-terracotta">Expired</span>
+        </div>
+        <div class="pending-pay-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-sms-setup">${icon('file-text', 13)} Paste SMS</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="pending-dismiss">Dismiss</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const effectiveTtl = Number.isFinite(Number(pending.ttlMs)) && Number(pending.ttlMs) > 0
+    ? Number(pending.ttlMs)
+    : PENDING_PAYMENT_TTL_MS;
+  const minsLeft = Math.max(1, Math.ceil((effectiveTtl - (Date.now() - Number(pending.createdAt || Date.now()))) / 60000));
+  return `
+    <div class="pending-pay-card is-awaiting" role="status">
+      <div class="pending-pay-top">
+        <div style="min-width:0;">
+          <div class="pending-pay-title">Awaiting ${esc(appLabel)} SMS · ${esc(storeName)}</div>
+          <div class="pending-pay-sub">${esc(catLabel)} · Enter exact ₹ inside ${esc(appLabel)} · ${minsLeft}m left</div>
+        </div>
+        <span class="status-pill is-sage">Awaiting SMS</span>
+      </div>
+      <div class="pending-pay-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-sms-setup">${icon('zap', 13)} Paste SMS</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pending-manual-toggle">Log ₹</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="pending-dismiss">Dismiss</button>
+      </div>
+      ${ui.pendingManualOpen ? `
+        <div class="pending-manual-amt-row">
+          <input id="pending-manual-amt" type="number" inputmode="numeric" min="1" step="1" class="input num" placeholder="Enter exact ₹ paid" aria-label="Exact amount paid">
+          <button type="button" class="btn btn-primary btn-sm" data-action="pending-confirm-manual">Save</button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderToday(metrics) {
   const rs = metrics.routineSummary;
   const exactVal = Number.isFinite(metrics.safeToSpendExact) ? metrics.safeToSpendExact : metrics.safeToSpendToday;
@@ -756,24 +903,7 @@ function renderToday(metrics) {
     ? `<span class="privacy-val">${esc(formatINR(Math.abs(party.remaining)))}</span> over pot`
     : `~${party.nightsLeft} Delhi ${party.nightsLeft === 1 ? 'night' : 'nights'} left`;
 
-  const pending = state.pendingPayment;
-  const pendingBanner = pending
-    ? `
-      <div class="pending-pay-card" role="status">
-        <div class="pending-pay-top">
-          <div style="min-width:0;">
-            <div class="pending-pay-title">Paid ${esc(formatINR(pending.amount))} to ${esc(pending.payeeName || 'Shop')} via ${esc(pending.app || 'UPI')}?</div>
-            <div class="pending-pay-sub">${esc(BUCKET_MAP[pending.bucketId]?.shortName || pending.bucketId)}${pending.note ? ` · ${esc(pending.note)}` : ''}${(pending.tags || []).length ? ` · ${esc(pending.tags.join(' '))}` : ''}</div>
-          </div>
-          <span class="status-pill is-sage">Pending</span>
-        </div>
-        <div class="pending-pay-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-action="pending-confirm">${icon('check', 14)} Confirm &amp; Log</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="pending-dismiss">Dismiss</button>
-        </div>
-      </div>
-    `
-    : '';
+  const pendingBanner = renderPendingBanner();
 
   const sampleFooter = state.isSampleData
     ? `<button type="button" class="zen-footer-note" data-action="start-fresh">Sample IITD data · Start fresh ₹0</button>`
@@ -864,6 +994,8 @@ function renderToday(metrics) {
       </section>
 
       ${renderKeypadCard(metrics)}
+
+      ${renderCampusStoresCard()}
 
       ${renderMiniLogCard(metrics)}
 
@@ -1628,6 +1760,16 @@ function openWidgetSheet(initialTab = 'lockscreen') {
   openSheetOverlay();
 }
 
+function openSmsSetupSheet(initialSmsText = '') {
+  stopScanCamera();
+  ui.sheet = {
+    type: 'sms-setup',
+    testSmsText: initialSmsText,
+    lastResult: null,
+  };
+  openSheetOverlay();
+}
+
 function openParentEditSheet(id) {
   const item = (state.parentAskItems || []).find((p) => p.id === id);
   if (!item) return;
@@ -1842,20 +1984,30 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
   const guess = guessBucketFromQR(parsed);
 
   if (ui.sheet.mode === 'directory') {
-    // Directory / Batch Scan mode: pre-fill inline form with editable alias & MCC bucket
+    // Campus Stores directory mode: pre-fill inline form preserving untouched upiUriRaw
+    const stores = state.stores || [];
+    const matchedStore = stores.find((st) => {
+      if (parsed.pa && st.vpa && st.vpa.trim().toLowerCase() === parsed.pa.toLowerCase()) return true;
+      if (parsed.rawParams?.mid && st.rawParams?.mid && st.rawParams.mid === parsed.rawParams.mid) return true;
+      return false;
+    }) || null;
+    const rawUri = parsed.rawQr || (/^upi:\/\/pay\?/i.test(String(rawText || '').trim()) ? String(rawText).trim() : '');
     ui.sheet.formOpen = true;
-    ui.sheet.editPayeeId = matched ? matched.id : null;
+    ui.sheet.editPayeeId = matchedStore ? matchedStore.id : (ui.sheet.editPayeeId || null);
+    ui.sheet.draftQr = rawUri;
     ui.sheet.draftPa = parsed.pa;
-    ui.sheet.draftPn = parsed.pn || matched?.pn || '';
-    ui.sheet.draftName = matched ? matched.name : (parsed.pn || guess.note || '');
-    ui.sheet.draftBucket = matched ? matched.bucketId : guess.bucketId;
-    ui.sheet.draftTags = matched ? (matched.tags || []).join(', ') : (guess.tags || []).join(', ');
-    ui.sheet.draftAliases = matched ? (matched.smsAliases || []).join(', ') : '';
+    ui.sheet.draftPn = parsed.pn || matchedStore?.payeeName || '';
+    ui.sheet.draftName = matchedStore ? matchedStore.name : (ui.sheet.draftName || parsed.pn || guess.note || '');
+    ui.sheet.draftBucket = matchedStore ? matchedStore.category : (ui.sheet.draftBucket || guess.bucketId);
+    ui.sheet.draftTags = matchedStore ? (matchedStore.tags || []).join(', ') : (ui.sheet.draftTags || (guess.tags || []).join(', '));
+    ui.sheet.draftAliases = matchedStore ? (matchedStore.smsAliases || []).join(', ') : (ui.sheet.draftAliases || '');
     ui.sheet.draftRawParams = parsed.rawParams || {};
-    ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matched, isNew: !matched, guess };
-    ui.sheet.cameraMsg = matched ? `Matched existing: ${matched.name}` : `Captured: ${parsed.pn || parsed.pa}`;
+    ui.sheet.scannedQR = { raw: rawText, parsed, matchedPayee: matchedStore, isNew: !matchedStore, guess };
+    ui.sheet.cameraMsg = matchedStore
+      ? `Matched store: ${matchedStore.name}${hasSignedQrParam(rawUri) ? ' · Signed QR preserved' : ''}`
+      : `Captured: ${parsed.pn || parsed.pa}${hasSignedQrParam(rawUri) ? ' · Signed QR preserved' : ''}`;
     renderSheet();
-    showToast(matched ? `Matched ${matched.name}` : 'Campus QR captured — review & save');
+    showToast(matchedStore ? `Matched ${matchedStore.name}` : 'Store QR captured — review & save');
     return true;
   }
 
@@ -1928,18 +2080,20 @@ function handleDecodedUpiQR(rawText, fromLiveCam = false) {
     const rawQr = parsed.rawQr || matched?.rawQr || '';
     const note = String(ui.sheet.note || matched?.name || pn || 'UPI Payment').trim();
 
-    // Save pendingPayment FIRST so the return banner survives iOS app switching!
-    if (amount > 0) {
-      commitState(setPendingPayment(state, {
-        amount,
-        payeeName: matched?.name || ui.sheet.draftName || pn || note,
-        pa,
-        bucketId: matched?.bucketId || ui.sheet.bucketId || 'campus',
-        note,
-        tags: matched?.tags?.length ? [...matched.tags] : [...(ui.sheet.tags || [])],
-        app: appLabel,
-      }));
-    }
+    // Save pendingPayment FIRST (even when amount is 0) so SMS auto-match & return banner survive iOS app switching!
+    commitState(setPendingPayment(state, {
+      storeId: matched?.id || null,
+      storeName: matched?.name || ui.sheet.draftName || pn || note,
+      category: matched?.bucketId || ui.sheet.bucketId || 'campus',
+      amount,
+      payeeName: matched?.name || ui.sheet.draftName || pn || note,
+      pa,
+      bucketId: matched?.bucketId || ui.sheet.bucketId || 'campus',
+      note,
+      tags: matched?.tags?.length ? [...matched.tags] : [...(ui.sheet.tags || [])],
+      app: appLabel,
+      status: 'awaiting_sms',
+    }));
 
     const url = buildUpiPaymentURL({
       app: appKey,
@@ -2071,40 +2225,60 @@ function renderPaySheet() {
       `)
     : '';
 
-  const listHtml = payees.length
-    ? payees.map((p) => {
-        const badge = formatPayeeBadge(p);
-        const badgeCls = badge === 'Verified QR' ? 'is-verified' : badge === 'UPI ID set' ? 'is-set' : 'is-empty';
-        const isSel = selected && selected.id === p.id;
+  const stores = getOrderedCampusStores();
+  const presets = listCampusPresets();
+  const activePreset = getCampusPreset(state.campusId || DEFAULT_CAMPUS_ID);
+  const storeListHtml = stores.length
+    ? stores.map((st) => {
+        const isSigned = hasSignedQrParam(st.upiUriRaw || '');
+        const hasVpa = Boolean((st.vpa || '').trim());
+        const isReady = Boolean(st.upiUriRaw || hasVpa);
+        const badgeText = isSigned ? 'Signed QR' : hasVpa ? 'UPI ID' : 'Needs QR';
+        const badgeCls = isSigned ? 'is-verified' : hasVpa ? 'is-set' : 'is-empty';
+        const catLabel = BUCKET_MAP[st.category]?.shortName || st.category || 'Campus';
+        const tapsLabel = st.tapCount > 0 ? ` · ${st.tapCount}×` : '';
         return `
-          <div class="payee-card${isSel ? ' selected' : ''}" data-action="pay-select-payee" data-id="${esc(p.id)}" role="button" tabindex="0">
-            <div class="payee-info">
-              <span class="payee-name">${esc(p.name)}</span>
-              <span class="payee-meta">${esc(BUCKET_MAP[p.bucketId]?.shortName || p.bucketId)} · ${p.pa ? esc(p.pa) : 'No UPI ID yet'}</span>
+          <div class="store-dir-card${isReady ? ' is-ready' : ''}">
+            <div class="store-dir-top">
+              <div class="store-dir-info">
+                <span class="store-dir-name">${esc(st.name)}</span>
+                <span class="store-dir-meta">${esc(catLabel)}${tapsLabel}${hasVpa ? ` · ${esc(st.vpa)}` : ' · Upload QR photo or scan'}</span>
+              </div>
+              <span class="payee-badge ${badgeCls}">${esc(badgeText)}</span>
             </div>
-            <span class="payee-badge ${badgeCls}">${esc(badge)}</span>
-            ${(p.pa || p.rawQr) ? `<button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-show-saved-qr" data-id="${esc(p.id)}" aria-label="Show QR for ${esc(p.name)}">${icon('qr', 14)}</button>` : ''}
-            <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-edit-payee" data-id="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">${icon('edit', 14)}</button>
-            <button type="button" class="icon-btn" style="min-width:30px;min-height:30px;width:30px;height:30px;" data-action="pay-delete-payee" data-id="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${icon('trash', 14)}</button>
+            <div class="store-dir-actions">
+              ${isReady
+                ? `<button type="button" class="btn btn-primary btn-sm btn-pay-now" data-action="store-quick-pay" data-id="${esc(st.id)}">${icon('zap', 13)} Pay via ${esc(preferredLabel)}</button>`
+                : `<button type="button" class="btn btn-secondary btn-sm btn-pay-now" data-action="store-edit" data-id="${esc(st.id)}">${icon('upload', 13)} Add QR Photo</button>`}
+              ${isReady ? `<button type="button" class="icon-btn" style="min-width:34px;min-height:34px;width:34px;height:34px;" data-action="store-show-qr" data-id="${esc(st.id)}" aria-label="Show QR for ${esc(st.name)}">${icon('qr', 14)}</button>` : ''}
+              ${hasVpa ? `<button type="button" class="icon-btn" style="min-width:34px;min-height:34px;width:34px;height:34px;" data-action="pay-copy-pa" data-pa="${esc(st.vpa)}" aria-label="Copy UPI ID for ${esc(st.name)}">${icon('copy', 14)}</button>` : ''}
+              <button type="button" class="icon-btn" style="min-width:34px;min-height:34px;width:34px;height:34px;" data-action="store-edit" data-id="${esc(st.id)}" aria-label="Edit ${esc(st.name)}">${icon('edit', 14)}</button>
+              <button type="button" class="icon-btn" style="min-width:34px;min-height:34px;width:34px;height:34px;" data-action="store-delete" data-id="${esc(st.id)}" aria-label="Delete ${esc(st.name)}">${icon('trash', 14)}</button>
+            </div>
           </div>
         `;
       }).join('')
-    : `<div class="muted" style="font-size:12px;">No saved campus QRs yet — scan a shop QR or add manually.</div>`;
+    : `<div class="muted" style="font-size:12px;">No campus stores saved yet — load the IITD preset or upload a store QR photo.</div>`;
 
+  const draftHasSigned = hasSignedQrParam(s.draftQr || '');
   const formHtml = s.formOpen
     ? `
       <form class="inline-add-form" id="payee-form">
         ${s.batchMode ? `<div class="qr-batch-banner"><span><strong>Batch Scan Mode</strong> — Save &amp; jump straight to the next shop QR.</span></div>` : ''}
-        <div class="row-between">
-          <strong style="font-size:12.5px;">${s.editPayeeId ? 'Edit Campus QR' : 'Add Campus Regular'}</strong>
-          <button type="button" class="scan-btn" style="min-height:30px;padding:0 9px;font-size:11.5px;" data-action="pay-scan-qr">${icon('scan', 13)} ${s.cameraActive ? 'Stop Cam' : 'Scan QR'}</button>
+        <div class="row-between" style="gap:6px;flex-wrap:wrap;">
+          <strong style="font-size:12.5px;">${s.editPayeeId ? 'Edit Campus Store' : 'Add Campus Store'}</strong>
+          <div class="row" style="gap:6px;">
+            <button type="button" class="scan-btn" style="min-height:30px;padding:0 9px;font-size:11.5px;" data-action="pay-photo-qr">${icon('upload', 13)} QR Photo</button>
+            <button type="button" class="scan-btn" style="min-height:30px;padding:0 9px;font-size:11.5px;" data-action="pay-scan-qr">${icon('scan', 13)} ${s.cameraActive ? 'Stop Cam' : 'Scan'}</button>
+          </div>
         </div>
+        ${draftHasSigned ? `<span class="qr-signed-pill">${icon('check', 12)} Signed QR preserved verbatim (untouched)</span>` : ''}
         <div class="field">
           <label class="field-label" for="payee-qr-input">Merchant QR (upi://pay?…) or UPI ID</label>
           <input id="payee-qr-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="upi://pay?pa=shop@okaxis&pn=Shop&mc=5812…" value="${esc(s.draftQr)}" autocomplete="off">
         </div>
         <div class="grid-2">
-          <input id="payee-name-input" type="text" class="input" style="min-height:38px;font-size:13px;" placeholder="Shop name" value="${esc(s.draftName)}" required>
+          <input id="payee-name-input" type="text" class="input" style="min-height:38px;font-size:13px;" placeholder="Store name" value="${esc(s.draftName)}" required>
           <input id="payee-pa-input" type="text" class="input" style="min-height:38px;font-size:13px;" placeholder="UPI ID (optional)" value="${esc(s.draftPa)}" autocomplete="off">
         </div>
         <div class="grid-2">
@@ -2115,7 +2289,7 @@ function renderPaySheet() {
         </div>
         <input id="payee-aliases-input" type="text" class="input" style="min-height:38px;font-size:12.5px;" placeholder="SMS alias(es), comma sep (optional)" value="${esc(s.draftAliases || '')}" autocomplete="off">
         <div class="row" style="gap:6px;">
-          <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">${s.batchMode ? 'Save & Scan Next' : (s.editPayeeId ? 'Update Regular' : 'Save Regular')}</button>
+          <button type="submit" class="btn btn-primary btn-sm" style="flex:1;">${s.batchMode ? 'Save & Scan Next' : (s.editPayeeId ? 'Update Store' : 'Save Store')}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="pay-close-form">Cancel</button>
         </div>
       </form>
@@ -2135,16 +2309,21 @@ function renderPaySheet() {
 
   const bodyHtml = s.mode === 'directory'
     ? `
+      <div class="campus-preset-row">
+        <span>Campus: <strong>${esc(activePreset ? activePreset.name : (state.campusId || 'IIT Delhi'))}</strong>${presets.length > 1 ? ` (${presets.length})` : ''}</span>
+        <button type="button" class="btn btn-secondary btn-sm" style="min-height:30px;font-size:11.5px;" data-action="store-load-preset" data-campus="${esc(activePreset?.id || DEFAULT_CAMPUS_ID)}">Load Preset</button>
+      </div>
       <div class="row" style="gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary btn-sm" style="flex:1;min-height:44px;" data-action="pay-batch-scan">${icon('scan', 14)} Batch Scan Campus QRs</button>
-        <button type="button" class="btn btn-secondary btn-sm" style="min-height:44px;" data-action="pay-photo-qr">${icon('upload', 14)} Photo</button>
+        <button type="button" class="btn btn-primary btn-sm" style="flex:1;min-height:42px;" data-action="pay-photo-qr">${icon('upload', 14)} Add via QR Photo</button>
+        <button type="button" class="btn btn-secondary btn-sm" style="min-height:42px;" data-action="pay-batch-scan">${icon('scan', 14)} Batch Scan</button>
       </div>
       ${scannerStageHtml}
       ${formHtml}
       <div class="field">
-        <span class="field-label">Saved Campus QRs (${payees.length})</span>
-        <div class="payee-list">${listHtml}</div>
+        <span class="field-label">Saved Campus Stores (${stores.length})</span>
+        <div class="store-list-stack">${storeListHtml}</div>
       </div>
+      <div class="npci-note">Tapping <strong>Pay</strong> opens ${esc(preferredLabel)} immediately with the raw QR untouched — enter exact ₹ inside ${esc(preferredLabel)}, and the next bank debit SMS auto-logs it.</div>
     `
     : `
       ${scannerStageHtml}
@@ -2184,7 +2363,7 @@ function renderPaySheet() {
     <div class="sheet-body">
       <div class="segmented" role="tablist" aria-label="Pay sheet mode">
         <button type="button" class="seg-btn${s.mode === 'scan' ? ' active' : ''}" data-action="pay-mode" data-mode="scan">Scan &amp; Pay</button>
-        <button type="button" class="seg-btn${s.mode === 'directory' ? ' active' : ''}" data-action="pay-mode" data-mode="directory">Campus QRs (${payees.length})</button>
+        <button type="button" class="seg-btn${s.mode === 'directory' ? ' active' : ''}" data-action="pay-mode" data-mode="directory">Campus Stores (${stores.length})</button>
       </div>
       ${bodyHtml}
     </div>
@@ -2620,9 +2799,64 @@ function renderWidgetSheet() {
   `;
 }
 
+function renderSmsSetupSheet() {
+  const s = ui.sheet;
+  const baseUrl = `${window.location.origin}${window.location.pathname}`;
+  const automationUrl = `${baseUrl}?sms=[URL Encoded Text]&auto=1`;
+  const pending = state.pendingPayment;
+  const activePending = isPendingPaymentActive(pending, Date.now(), PENDING_PAYMENT_TTL_MS);
+  const pendingLine = pending
+    ? activePending
+      ? `<span class="qr-signed-pill">${icon('check', 12)} Active intent: ${esc(pending.storeName || pending.payeeName)} (${esc(BUCKET_MAP[pending.category || pending.bucketId]?.shortName || 'Campus')})</span>`
+      : `<span class="status-pill is-terracotta">Expired intent — SMS will log as Unsorted</span>`
+    : `<span class="muted" style="font-size:11.5px;">No active pending intent — next SMS will log as Unsorted for 1-tap triage.</span>`;
+
+  sheetEl.innerHTML = `
+    <div class="sheet-grab"></div>
+    <div class="sheet-header">
+      <button type="button" class="sheet-header-btn" data-action="close-sheet">Close</button>
+      <h2 id="sheet-title" class="sheet-title">GPay SMS Auto-Log</h2>
+      <span style="width:52px;"></span>
+    </div>
+    <div class="sheet-body">
+      <div class="sms-guide-card">
+        <strong style="font-size:13px;">2-Minute iPhone Shortcuts Setup</strong>
+        <div class="sms-guide-steps">
+          <div class="sms-guide-step"><span class="sms-guide-num">1</span><span>Open <strong>Shortcuts</strong> → <strong>Automation</strong> → <strong>+</strong> → <strong>Message</strong>.</span></div>
+          <div class="sms-guide-step"><span class="sms-guide-num">2</span><span>Set <em>Message Contains</em> to <code>debited</code> (or <code>UPI</code>) and pick <strong>Run Immediately</strong>.</span></div>
+          <div class="sms-guide-step"><span class="sms-guide-num">3</span><span>Add action <strong>URL Encode</strong> with <em>Shortcut Input</em>.</span></div>
+          <div class="sms-guide-step"><span class="sms-guide-num">4</span><span>Add action <strong>Open URLs</strong> and paste the link below:</span></div>
+        </div>
+        <code class="shortcut-code">${esc(automationUrl)}</code>
+        <button type="button" class="btn btn-secondary btn-sm btn-block" data-action="copy-text" data-text="${esc(automationUrl)}">${icon('copy', 14)} Copy Automation URL</button>
+      </div>
+
+      <div class="field" style="gap:8px;">
+        <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+          <span class="field-label" style="margin:0;">Paste or Test Bank Debit SMS</span>
+          ${pendingLine}
+        </div>
+        <textarea id="sms-setup-textarea" class="upi-textarea" style="min-height:92px;" placeholder="Dear UPI user A/C X1234 debited by 85.00 on date 25Dec26 trf to MERCHANT Refno 635912345678. -SBI">${esc(s.testSmsText || '')}</textarea>
+        <div class="grid-2">
+          <button type="button" class="btn btn-primary btn-sm" data-action="sms-match-submit">${icon('zap', 13)} Auto-Match &amp; Log</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="sms-match-simulate">Simulate ₹85 SMS</button>
+        </div>
+        ${s.lastResult ? `<div class="muted" style="font-size:12px;text-align:center;">${esc(s.lastResult)}</div>` : ''}
+      </div>
+
+      <div class="npci-note">Tap a <strong>Campus Store</strong> → enter exact ₹ inside GPay → the next bank debit SMS within <strong>20 min</strong> auto-logs under that store's name &amp; category with duplicate UPI Ref protection.</div>
+    </div>
+  `;
+}
+
 function renderSheet() {
   if (!ui.sheet) {
     sheetEl.innerHTML = '';
+    return;
+  }
+
+  if (ui.sheet.type === 'sms-setup') {
+    renderSmsSetupSheet();
     return;
   }
 
@@ -2663,6 +2897,11 @@ function renderSheet() {
         <div class="npci-note">In <strong>GPay / PhonePe / Paytm</strong>, tap <strong>Scan QR → Upload from gallery</strong> and select this saved image — works even on strict signed standees.</div>
       </div>
     `;
+    return;
+  }
+
+  if (ui.sheet.type === 'sms-setup') {
+    if (id === 'sms-setup-textarea') ui.sheet.testSmsText = e.target.value;
     return;
   }
 
@@ -2762,6 +3001,14 @@ function renderSheet() {
             <button type="button" class="seg-btn${state.theme === 'auto' ? ' active' : ''}" data-action="set-theme" data-theme="auto">Auto</button>
             <button type="button" class="seg-btn${state.theme === 'light' ? ' active' : ''}" data-action="set-theme" data-theme="light">Light</button>
             <button type="button" class="seg-btn${state.theme === 'dark' ? ' active' : ''}" data-action="set-theme" data-theme="dark">Dark</button>
+          </div>
+        </div>
+
+        <div class="settings-row">
+          <span class="field-label">Campus Stores &amp; SMS Auto-Log</span>
+          <div class="grid-2">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-store-directory">${icon('qr', 15)} Campus Stores</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="open-sms-setup">${icon('zap', 15)} SMS Setup</button>
           </div>
         </div>
 
@@ -3393,6 +3640,188 @@ document.addEventListener('click', async (e) => {
       openPaySheet(null, 'scan', true);
       break;
 
+    case 'open-store-directory':
+      ui.kpEditingAmt = false;
+      openPaySheet(null, 'directory', false);
+      break;
+
+    case 'open-sms-setup':
+      openSmsSetupSheet('');
+      break;
+
+    case 'store-load-preset': {
+      const targetCampus = actionEl.dataset.campus || DEFAULT_CAMPUS_ID;
+      commitState(loadCampusPreset(state, targetCampus));
+      renderSheet();
+      render();
+      scheduleCloudPush();
+      showToast(`Loaded ${targetCampus.toUpperCase()} campus preset`);
+      break;
+    }
+
+    case 'store-quick-pay': {
+      const store = (state.stores || []).find((st) => st.id === actionEl.dataset.id);
+      if (!store) return;
+      const isReady = Boolean(store.upiUriRaw || (store.vpa && store.vpa.trim()));
+      if (!isReady) {
+        openPaySheet(null, 'directory', false);
+        ui.sheet.formOpen = true;
+        ui.sheet.editPayeeId = store.id;
+        ui.sheet.draftQr = store.upiUriRaw || '';
+        ui.sheet.draftName = store.name || '';
+        ui.sheet.draftPa = store.vpa || '';
+        ui.sheet.draftPn = store.payeeName || store.name || '';
+        ui.sheet.draftBucket = store.category || 'campus';
+        ui.sheet.draftTags = (store.tags || []).join(', ');
+        ui.sheet.draftAliases = (store.smsAliases || []).join(', ');
+        ui.sheet.draftRawParams = { ...(store.rawParams || {}) };
+        renderSheet();
+        showToast(`Upload QR photo for ${store.name}`);
+        return;
+      }
+      const appKey = getPreferredPayApp();
+      const appLabel = getPayAppLabel(appKey);
+      commitState(createPendingStoreIntent(state, store, { app: appKey, nowMs: Date.now(), ttlMs: PENDING_PAYMENT_TTL_MS }));
+      ui.pendingManualOpen = false;
+      const handoffUrl = buildStoreHandoffURL(store, { app: appKey, amount: 0 });
+      closeSheet();
+      render();
+      scheduleCloudPush();
+      showToast(`Opening ${appLabel} for ${store.name} — enter ₹ in ${appLabel}`);
+      launchUpiApp(handoffUrl);
+      break;
+    }
+
+    case 'store-show-qr': {
+      const store = (state.stores || []).find((st) => st.id === actionEl.dataset.id);
+      if (!store) return;
+      openShopQrSheet({
+        name: store.name,
+        pa: store.vpa || '',
+        pn: store.payeeName || store.name,
+        rawQr: store.upiUriRaw || '',
+        rawParams: store.rawParams || {},
+      });
+      break;
+    }
+
+    case 'store-edit': {
+      const store = (state.stores || []).find((st) => st.id === actionEl.dataset.id);
+      if (!store || !ui.sheet || ui.sheet.type !== 'pay') return;
+      ui.sheet.formOpen = true;
+      ui.sheet.editPayeeId = store.id;
+      ui.sheet.batchMode = false;
+      ui.sheet.draftQr = store.upiUriRaw || '';
+      ui.sheet.draftName = store.name || '';
+      ui.sheet.draftPa = store.vpa || '';
+      ui.sheet.draftPn = store.payeeName || store.name || '';
+      ui.sheet.draftBucket = store.category || 'campus';
+      ui.sheet.draftTags = (store.tags || []).join(', ');
+      ui.sheet.draftAliases = (store.smsAliases || []).join(', ');
+      ui.sheet.draftRawParams = { ...(store.rawParams || {}) };
+      ui.sheet.cameraMsg = '';
+      renderSheet();
+      break;
+    }
+
+    case 'store-delete': {
+      const prev = cloneState(state);
+      commitState(deleteStore(state, actionEl.dataset.id));
+      renderSheet();
+      render();
+      scheduleCloudPush();
+      showToast('Store removed', () => {
+        commitState(prev);
+        if (ui.sheet?.type === 'pay') renderSheet();
+        render();
+      });
+      break;
+    }
+
+    case 'pending-manual-toggle': {
+      ui.pendingManualOpen = !ui.pendingManualOpen;
+      render();
+      if (ui.pendingManualOpen) {
+        const inp = document.getElementById('pending-manual-amt');
+        if (inp) inp.focus();
+      }
+      break;
+    }
+
+    case 'pending-confirm-manual': {
+      const amt = Math.round(Number(document.getElementById('pending-manual-amt')?.value) || 0);
+      if (amt <= 0) {
+        showToast('Enter a valid amount');
+        return;
+      }
+      const prev = cloneState(state);
+      const { state: nextState, tx } = confirmPendingPayment(state, new Date(), amt);
+      if (!tx) {
+        showToast('Could not log payment');
+        return;
+      }
+      ui.pendingManualOpen = false;
+      commitState(nextState);
+      render();
+      scheduleCloudPush();
+      showToast(`Logged ${formatINR(tx.amount)} at ${tx.note}`, () => {
+        commitState(prev);
+        render();
+      });
+      break;
+    }
+
+    case 'sms-match-simulate': {
+      if (!ui.sheet || ui.sheet.type !== 'sms-setup') return;
+      const randRef = `6359${String(Math.floor(10000000 + Math.random() * 89999999))}`;
+      const sample = `Dear UPI user A/C X1234 debited by 85.00 on date 25Dec26 trf to CAMPUS SHOP Refno ${randRef}. -SBI`;
+      ui.sheet.testSmsText = sample;
+      const parsed = parseExpenseSMS(sample, new Date());
+      const prev = cloneState(state);
+      const res = ingestExpenseSmsWithPendingMatch(state, parsed, { nowMs: Date.now(), ttlMs: PENDING_PAYMENT_TTL_MS });
+      ui.sheet.lastResult = res.toast;
+      if (res.ok) {
+        commitState(res.state);
+        render();
+        scheduleCloudPush();
+        showToast(res.toast, () => {
+          commitState(prev);
+          render();
+        });
+      } else {
+        showToast(res.toast);
+      }
+      renderSheet();
+      break;
+    }
+
+    case 'sms-match-submit': {
+      if (!ui.sheet || ui.sheet.type !== 'sms-setup') return;
+      const raw = (document.getElementById('sms-setup-textarea')?.value || ui.sheet.testSmsText || '').trim();
+      ui.sheet.testSmsText = raw;
+      if (!raw) {
+        showToast('Paste a bank debit SMS first');
+        return;
+      }
+      const parsed = parseExpenseSMS(raw, new Date());
+      const prev = cloneState(state);
+      const res = ingestExpenseSmsWithPendingMatch(state, parsed, { nowMs: Date.now(), ttlMs: PENDING_PAYMENT_TTL_MS });
+      ui.sheet.lastResult = res.toast;
+      if (res.ok) {
+        commitState(res.state);
+        render();
+        scheduleCloudPush();
+        showToast(res.toast, () => {
+          commitState(prev);
+          render();
+        });
+      } else {
+        showToast(res.toast);
+      }
+      renderSheet();
+      break;
+    }
+
     case 'pay-set-app': {
       const requested = actionEl.dataset.app;
       const appKey = PAY_APP_META[requested] ? requested : 'gpay';
@@ -3520,6 +3949,7 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'pending-dismiss':
+      ui.pendingManualOpen = false;
       commitState(cancelPendingPayment(state));
       render();
       showToast('Pending payment dismissed');
@@ -3793,18 +4223,20 @@ document.addEventListener('click', async (e) => {
       const rawQr = scanned?.parsed?.rawQr || payee?.rawQr || '';
       const note = String(ui.sheet.note || payee?.name || pn || 'UPI Payment').trim();
 
-      // Save pendingPayment FIRST so the return banner survives iOS app switching!
-      if (amount > 0) {
-        commitState(setPendingPayment(state, {
-          amount,
-          payeeName: payee?.name || pn || note,
-          pa,
-          bucketId: payee?.bucketId || ui.sheet.bucketId || 'campus',
-          note,
-          tags: payee?.tags?.length ? [...payee.tags] : [...(ui.sheet.tags || [])],
-          app: appLabel,
-        }));
-      }
+      // Save pendingPayment FIRST (even when amount === 0) so SMS auto-match & return banner survive iOS app switching!
+      commitState(setPendingPayment(state, {
+        storeId: payee?.id || null,
+        storeName: payee?.name || pn || note,
+        category: payee?.bucketId || ui.sheet.bucketId || 'campus',
+        amount,
+        payeeName: payee?.name || pn || note,
+        pa,
+        bucketId: payee?.bucketId || ui.sheet.bucketId || 'campus',
+        note,
+        tags: payee?.tags?.length ? [...payee.tags] : [...(ui.sheet.tags || [])],
+        app: appLabel,
+        status: 'awaiting_sms',
+      }));
 
       const url = buildUpiPaymentURL({
         app: appKey,
@@ -4721,29 +5153,32 @@ document.addEventListener('submit', async (e) => {
     stopScanCamera();
     const name = (document.getElementById('payee-name-input')?.value || ui.sheet.draftName || '').trim();
     const rawPa = (document.getElementById('payee-pa-input')?.value || ui.sheet.draftPa || '').trim();
+    const rawQrInput = (document.getElementById('payee-qr-input')?.value || ui.sheet.draftQr || '').trim();
     const bucketId = document.getElementById('payee-bucket-input')?.value || ui.sheet.draftBucket || 'campus';
     const rawTags = document.getElementById('payee-tags-input')?.value || ui.sheet.draftTags || '';
     const rawAliases = document.getElementById('payee-aliases-input')?.value || ui.sheet.draftAliases || '';
     if (!name) return;
     const tags = rawTags.split(/[\s,]+/).map((t) => normalizeTag(t)).filter(Boolean);
     const smsAliases = rawAliases.split(',').map((a) => a.trim()).filter(Boolean);
-    const updated = upsertSavedPayee(state, {
-      id: ui.sheet.editPayeeId || makeId('payee'),
+    const upiUriRaw = /^upi:\/\/pay\?/i.test(rawQrInput) ? rawQrInput : '';
+    const storeId = ui.sheet.editPayeeId || makeId('store');
+    const updated = upsertStore(state, {
+      id: storeId,
       name,
-      pa: rawPa,
-      pn: ui.sheet.draftPn || name,
-      bucketId,
+      category: bucketId,
+      campusId: state.campusId || DEFAULT_CAMPUS_ID,
+      upiUriRaw: upiUriRaw || undefined,
+      payeeName: ui.sheet.draftPn || name,
+      vpa: rawPa,
       tags,
       smsAliases,
-      scannedAt: ui.sheet.scannedQR ? new Date().toISOString() : null,
       rawParams: ui.sheet.draftRawParams || {},
-      rawQr: /^upi:\/\/pay\?/i.test((ui.sheet.draftQr || '').trim()) ? ui.sheet.draftQr.trim() : '',
     });
     commitState(updated);
-    const saved = (state.savedPayees || []).find((p) => p.name === name && p.pa === rawPa) || state.savedPayees[0];
+    const saved = (state.stores || []).find((st) => st.id === storeId) || (state.stores || [])[0];
     if (saved) {
       ui.sheet.selectedPayeeId = saved.id;
-      ui.sheet.bucketId = saved.bucketId;
+      ui.sheet.bucketId = saved.category;
       ui.sheet.tags = [...(saved.tags || [])];
       ui.sheet.note = saved.name;
     }
@@ -4761,7 +5196,7 @@ document.addEventListener('submit', async (e) => {
     renderSheet();
     render();
     scheduleCloudPush();
-    showToast(`Saved ${name}`);
+    showToast(upiUriRaw && hasSignedQrParam(upiUriRaw) ? `Saved ${name} (signed QR preserved)` : `Saved ${name}`);
     if (wasBatch) {
       await startLiveQrScan();
     }
@@ -4895,6 +5330,11 @@ document.addEventListener('input', (e) => {
         <div class="npci-note">In <strong>GPay / PhonePe / Paytm</strong>, tap <strong>Scan QR → Upload from gallery</strong> and select this saved image — works even on strict signed standees.</div>
       </div>
     `;
+    return;
+  }
+
+  if (ui.sheet.type === 'sms-setup') {
+    if (id === 'sms-setup-textarea') ui.sheet.testSmsText = e.target.value;
     return;
   }
 
@@ -5051,22 +5491,43 @@ render();
         window.history.replaceState({}, document.title, window.location.pathname);
       }
       if (dl.kind === 'sms') {
-        const deduped = deduplicateParsed(dl.items, state.transactions);
-        const fresh = deduped.filter((i) => !i.isDuplicate);
-        if (dl.auto && fresh.length) {
+        if (dl.auto && dl.items.length === 1) {
+          const singleSms = parseExpenseSMS(dl.sms, new Date());
           const prev = cloneState(state);
-          const count = importParsedUpiItems(fresh);
-          if (shouldAutoClearPendingForSms(state.pendingPayment, fresh)) {
-            commitState(cancelPendingPayment(state));
-          }
-          render();
-          scheduleCloudPush();
-          showToast(`Auto-logged ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
-            commitState(prev);
-            render();
+          const res = ingestExpenseSmsWithPendingMatch(state, singleSms, {
+            nowMs: Date.now(),
+            ttlMs: PENDING_PAYMENT_TTL_MS,
           });
+          if (res.ok) {
+            commitState(res.state);
+            render();
+            scheduleCloudPush();
+            showToast(res.toast, () => {
+              commitState(prev);
+              render();
+            });
+          } else {
+            render();
+            showToast(res.toast);
+          }
         } else {
-          openUpiSheet(dl.sms, 'parse');
+          const deduped = deduplicateParsed(dl.items, state.transactions);
+          const fresh = deduped.filter((i) => !i.isDuplicate);
+          if (dl.auto && fresh.length) {
+            const prev = cloneState(state);
+            const count = importParsedUpiItems(fresh);
+            if (shouldAutoClearPendingForSms(state.pendingPayment, fresh)) {
+              commitState(cancelPendingPayment(state));
+            }
+            render();
+            scheduleCloudPush();
+            showToast(`Auto-logged ${count} UPI ${count === 1 ? 'debit' : 'debits'}`, () => {
+              commitState(prev);
+              render();
+            });
+          } else {
+            openUpiSheet(dl.sms, 'parse');
+          }
         }
       } else if (dl.kind === 'add') {
         ui.tab = 'today';

@@ -1,12 +1,13 @@
-// Money OS — IITD Edition (v11)
+// Money OS — IITD Edition (v12)
 // Offline-first cache-first Service Worker
 
-const CACHE_NAME = 'money-os-v11';
+const CACHE_NAME = 'money-os-v12';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
+  './src/campus_presets.js',
   './src/model.js',
   './src/upi_parser.js',
   './src/upi_pay.js',

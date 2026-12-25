@@ -227,18 +227,46 @@ export function buildUpiPaymentURL({
   return scheme.pay + query;
 }
 
+export function buildStoreHandoffURL(store, { app = 'gpay', amount = 0, note = '' } = {}) {
+  const key = String(app || 'gpay').toLowerCase();
+  const scheme = PAY_APP_SCHEMES[key] || PAY_APP_SCHEMES.gpay;
+  const rawUri = typeof (store?.upiUriRaw ?? store?.rawQr) === 'string'
+    ? String(store.upiUriRaw ?? store.rawQr).trim()
+    : '';
+  const numAmt = Number(amount) || 0;
+
+  // Never inject am= or tn= into signed merchant QRs or zero-amount handoffs:
+  // swap ONLY the scheme prefix so the raw UPI payload stays byte-for-byte untouched.
+  if (/^upi:\/\/pay\?/i.test(rawUri) && (hasSignedQrParam(rawUri) || numAmt <= 0)) {
+    const query = rawUri.slice(rawUri.indexOf('?') + 1);
+    return scheme.pay + query;
+  }
+
+  return buildUpiPaymentURL({
+    app: key,
+    pa: store?.vpa || store?.pa || '',
+    pn: store?.payeeName || store?.pn || store?.name || '',
+    amount: Math.max(0, numAmt),
+    note,
+    rawParams: store?.rawParams || {},
+    rawQr: rawUri,
+  });
+}
+
 export function buildPayeeQRPayload(payee) {
   if (!payee || typeof payee !== 'object') return '';
-  const rawQr = typeof payee.rawQr === 'string' ? payee.rawQr.trim() : '';
+  const rawQr = typeof (payee.upiUriRaw ?? payee.rawQr) === 'string'
+    ? String(payee.upiUriRaw ?? payee.rawQr).trim()
+    : '';
   if (/^upi:\/\/pay\?/i.test(rawQr)) {
     return rawQr;
   }
-  const cleanPa = String(payee.pa || '').trim();
+  const cleanPa = String(payee.vpa ?? payee.pa ?? '').trim();
   if (!cleanPa) return '';
 
   const params = new URLSearchParams();
   params.set('pa', cleanPa);
-  const cleanPn = String(payee.pn || payee.name || '').trim();
+  const cleanPn = String(payee.payeeName || payee.pn || payee.name || '').trim();
   if (cleanPn) params.set('pn', cleanPn);
   params.set('cu', 'INR');
   if (payee.rawParams && typeof payee.rawParams === 'object' && !Array.isArray(payee.rawParams)) {
@@ -253,10 +281,13 @@ export function buildPayeeQRPayload(payee) {
 }
 
 export function formatPayeeBadge(payee) {
-  if (payee?.rawParams?.mc || payee?.rawParams?.sign) {
+  const rawUri = typeof (payee?.upiUriRaw ?? payee?.rawQr) === 'string'
+    ? String(payee.upiUriRaw ?? payee.rawQr).trim()
+    : '';
+  if (hasSignedQrParam(rawUri) || payee?.rawParams?.mc || payee?.rawParams?.sign) {
     return 'Verified QR';
   }
-  if (typeof payee?.pa === 'string' && payee.pa.trim()) {
+  if (typeof (payee?.vpa ?? payee?.pa) === 'string' && String(payee.vpa ?? payee.pa).trim()) {
     return 'UPI ID set';
   }
   return 'Add UPI ID';

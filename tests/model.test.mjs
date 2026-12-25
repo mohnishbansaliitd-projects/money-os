@@ -52,8 +52,24 @@ import {
   topUpYuluWallet,
   updateTransaction,
   upsertSavedPayee,
+  upsertStore,
+  deleteStore,
+  recordStoreTap,
+  loadCampusPreset,
+  isPendingPaymentActive,
+  createPendingStoreIntent,
+  ingestExpenseSmsWithPendingMatch,
+  PENDING_PAYMENT_TTL_MS,
   validateAndNormalizeState,
 } from '../src/model.js';
+
+import {
+  DEFAULT_CAMPUS_ID,
+  CAMPUS_PRESETS,
+  listCampusPresets,
+  getCampusPreset,
+  buildPresetStores,
+} from '../src/campus_presets.js';
 
 import {
   STORAGE_KEY,
@@ -81,6 +97,7 @@ import {
 
 import {
   buildUpiPaymentURL,
+  buildStoreHandoffURL,
   buildPayeeQRPayload,
   hasSignedQrParam,
   findSavedPayeeByQR,
@@ -98,6 +115,8 @@ import {
   classifyIITDMerchant,
   deduplicateParsed,
   parseBankSMSText,
+  parseExpenseSMS,
+  matchSmsToPendingPayment,
   parseDeepLinkParams,
   parseStatementCSV,
 } from '../src/upi_parser.js';
@@ -1381,4 +1400,195 @@ test('v11 zero-SMS widget deep links, URL builders, and Scriptable generator', (
   assert.match(script, /fam === "small"/);
   assert.match(script, /buildMedium/);
   assert.doesNotMatch(script, /\?sms=/);
+});
+
+test('v12 campus presets load cleanly with zero fabricated VPAs and support pluggable presets', () => {
+  assert.equal(DEFAULT_CAMPUS_ID, 'iitd');
+  const presets = listCampusPresets();
+  assert.ok(presets.some((p) => p.id === 'iitd'));
+  const iitd = getCampusPreset('iitd');
+  assert.ok(iitd && iitd.stores.length >= 4);
+  assert.ok(CAMPUS_PRESETS.iitd.stores.some((s) => /night mess/i.test(s.name)));
+  assert.ok(CAMPUS_PRESETS.iitd.stores.some((s) => /nescafe/i.test(s.name)));
+  assert.ok(CAMPUS_PRESETS.iitd.stores.some((s) => /sda/i.test(s.name)));
+
+  const built = buildPresetStores('iitd', '2026-12-25T10:00:00.000Z');
+  assert.equal(built.length, iitd.stores.length);
+  for (const s of built) {
+    assert.equal(s.vpa, '', `preset store ${s.name} must NOT contain fabricated VPA`);
+    assert.equal(s.upiUriRaw, '', `preset store ${s.name} must NOT contain fabricated QR URI`);
+    assert.equal(s.campusId, 'iitd');
+    assert.equal(s.tapCount, 0);
+    assert.equal(s.lastUsedAt, null);
+  }
+
+  // loadCampusPreset preserves already-scanned user store unless overwrite=true
+  let st = createEmptyState(20000, new Date(2026, 11, 25));
+  st = loadCampusPreset(st, 'iitd');
+  const signedUri = 'upi://pay?pa=realshop@paytm&pn=Night%20Mess&mc=5812&mode=02&orgid=159761&sign=MEUCIQDreal123';
+  st = upsertStore(st, {
+    id: 'store_iitd_nightmess',
+    name: 'Night Mess',
+    category: 'campus',
+    upiUriRaw: signedUri,
+    vpa: 'realshop@paytm',
+  });
+  st = loadCampusPreset(st, 'iitd'); // re-load should keep user's scanned QR intact
+  assert.equal(st.stores.find((s) => s.id === 'store_iitd_nightmess').upiUriRaw, signedUri);
+
+  // Pluggable custom college JSON preset
+  st = loadCampusPreset(st, 'iitb', {
+    customPreset: {
+      id: 'iitb',
+      name: 'IIT Bombay',
+      stores: [{ id: 'store_iitb_h2', name: 'H2 Canteen', category: 'campus', payeeName: 'H2 Canteen' }],
+    },
+  });
+  assert.equal(st.campusId, 'iitb');
+  const h2 = st.stores.find((s) => s.id === 'store_iitb_h2');
+  assert.ok(h2);
+  assert.equal(h2.vpa, '');
+  assert.equal(h2.upiUriRaw, '');
+});
+
+test('v12 store CRUD, untouched signed QR preservation, handoff URL & mergeStates tombstone', () => {
+  const ref = new Date(2026, 11, 25);
+  const signedUri = 'upi://pay?pa=paytmqr998877@paytm&pn=Nescafe%20IITD&mc=5812&mode=02&orgid=159761&sign=ABC123XYZ%2B%3D';
+  let st = createEmptyState(20000, ref);
+  st = upsertStore(st, {
+    id: 'store_ns',
+    name: 'Nescafe IITD',
+    category: 'campus',
+    campusId: 'iitd',
+    upiUriRaw: signedUri,
+    payeeName: 'Nescafe IITD',
+    vpa: 'paytmqr998877@paytm',
+    tags: ['nescafe', '#campus'],
+  });
+  assert.equal(st.stores.length, 1);
+  assert.equal(st.stores[0].upiUriRaw, signedUri);
+  assert.equal(st.stores[0].tapCount, 0);
+
+  // Tapping increments tapCount & updates lastUsedAt
+  st = recordStoreTap(st, 'store_ns', '2026-12-25T15:00:00.000Z');
+  assert.equal(st.stores[0].tapCount, 1);
+  assert.equal(st.stores[0].lastUsedAt, '2026-12-25T15:00:00.000Z');
+
+  // Round-trip via JSON backup preserves raw signed URI byte-for-byte
+  const rt = parseImportedJSON(exportStateJSON(st));
+  assert.equal(rt.stores[0].upiUriRaw, signedUri);
+  assert.equal(rt.stores[0].tapCount, 1);
+
+  // Handoff URL swaps ONLY scheme prefix for GPay, PhonePe, Paytm (never mutates sign or adds am=)
+  const rawQuery = signedUri.slice('upi://pay?'.length);
+  assert.equal(buildStoreHandoffURL(rt.stores[0], { app: 'gpay', amount: 0 }), `tez://upi/pay?${rawQuery}`);
+  assert.equal(buildStoreHandoffURL(rt.stores[0], { app: 'phonepe', amount: 0 }), `phonepe://pay?${rawQuery}`);
+  assert.equal(buildStoreHandoffURL(rt.stores[0], { app: 'paytm', amount: 0 }), `paytmmp://pay?${rawQuery}`);
+  assert.equal(buildStoreHandoffURL(rt.stores[0], { app: 'gpay', amount: 90 }), `tez://upi/pay?${rawQuery}`);
+
+  // Unsigned bare VPA store allows zero-amount GPay handoff without am=
+  const bareStore = { id: 'store_bare', name: 'Tea Stall', vpa: 'tea@okaxis', payeeName: 'Tea Stall', upiUriRaw: '', category: 'campus' };
+  const bareUrl = buildStoreHandoffURL(bareStore, { app: 'gpay', amount: 0 });
+  assert.ok(bareUrl.startsWith('tez://upi/pay?'));
+  assert.doesNotMatch(bareUrl, /[?&]am=/);
+
+  // deleteStore writes tombstone honored by mergeStates
+  const remoteCopy = JSON.parse(JSON.stringify(st));
+  const localDeleted = deleteStore(st, 'store_ns');
+  assert.equal(localDeleted.stores.length, 0);
+  const merged = mergeStates(localDeleted, remoteCopy);
+  assert.equal(merged.stores.length, 0);
+});
+
+test('v12 pendingPayment TTL, parseExpenseSMS, auto-match, duplicate refId rejection & expired fallback', () => {
+  const t0 = Date.UTC(2026, 11, 25, 18, 0, 0);
+  const store = {
+    id: 'store_nm',
+    name: 'Night Mess',
+    category: 'campus',
+    campusId: 'iitd',
+    upiUriRaw: 'upi://pay?pa=nm@paytm&pn=Night%20Mess&mc=5812&sign=SIG123',
+    payeeName: 'Night Mess IITD',
+    vpa: 'nm@paytm',
+    tags: ['#night-mess', '#campus'],
+  };
+
+  let st = createEmptyState(20000, new Date(t0));
+  st = upsertStore(st, store);
+  st = createPendingStoreIntent(st, st.stores[0], { app: 'gpay', nowMs: t0 });
+
+  assert.equal(st.stores[0].tapCount, 1);
+  assert.equal(st.pendingPayment.storeId, 'store_nm');
+  assert.equal(st.pendingPayment.storeName, 'Night Mess');
+  assert.equal(st.pendingPayment.category, 'campus');
+  assert.equal(st.pendingPayment.status, 'awaiting_sms');
+  assert.equal(st.pendingPayment.amount, 0);
+  assert.equal(st.pendingPayment.app, 'GPay');
+  assert.equal(PENDING_PAYMENT_TTL_MS, 20 * 60 * 1000);
+
+  // Survives JSON round-trip with amount === 0
+  st = validateAndNormalizeState(JSON.parse(JSON.stringify(st)));
+  assert.equal(st.pendingPayment.status, 'awaiting_sms');
+  assert.equal(st.pendingPayment.storeId, 'store_nm');
+
+  // TTL check: active at 0m & 19m, expired at 21m
+  assert.equal(isPendingPaymentActive(st.pendingPayment, t0), true);
+  assert.equal(isPendingPaymentActive(st.pendingPayment, t0 + 19 * 60 * 1000), true);
+  assert.equal(isPendingPaymentActive(st.pendingPayment, t0 + 21 * 60 * 1000), false);
+
+  // parseExpenseSMS extracts SBI, ICICI, HDFC debits and rejects OTP/credit
+  assert.equal(parseExpenseSMS('Your OTP for transaction of Rs 1,200 is 445566.', new Date(t0)), null);
+  assert.equal(parseExpenseSMS('Rs 500.00 credited to your A/c XX1234 via UPI.', new Date(t0)), null);
+
+  const smsSbi = 'Dear UPI user A/C X1234 debited by 85.00 on date 25Dec26 trf to PAYTMQR8899 Refno 635912345678. -SBI';
+  const parsedSbi = parseExpenseSMS(smsSbi, new Date(t0 + 2 * 60 * 1000));
+  assert.equal(parsedSbi.amount, 85);
+  assert.equal(parsedSbi.refId, '635912345678');
+  assert.equal(parsedSbi.bank, 'SBI');
+  assert.ok(parsedSbi.merchantHint);
+  assert.equal(parsedSbi.timestamp, t0 + 2 * 60 * 1000);
+
+  const parsedHdfc = parseExpenseSMS(
+    'Sent Rs.60.00 from HDFC Bank A/c **4321 to vpa@okaxis on 25-12-26. Ref 635900001122',
+    new Date(t0 + 3 * 60 * 1000)
+  );
+  assert.equal(parsedHdfc.bank, 'HDFC');
+  assert.equal(parsedHdfc.amount, 60);
+  assert.equal(parsedHdfc.refId, '635900001122');
+
+  // Exact pending match within TTL
+  assert.equal(matchSmsToPendingPayment(parsedSbi, st.pendingPayment).matched, true);
+  const res1 = ingestExpenseSmsWithPendingMatch(st, parsedSbi, { nowMs: t0 + 2 * 60 * 1000 });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.status, 'matched_pending');
+  assert.equal(res1.matchedStoreId, 'store_nm');
+  assert.equal(res1.state.pendingPayment, null);
+  assert.equal(res1.tx.amount, 85);
+  assert.equal(res1.tx.note, 'Night Mess');
+  assert.equal(res1.tx.bucketId, 'campus');
+  assert.equal(res1.tx.upiRef, '635912345678');
+  assert.equal(res1.tx.unsorted, false);
+  assert.equal(res1.toast, 'Logged ₹85 at Night Mess via GPay SMS');
+
+  // Duplicate refId rejection (must NOT create a second transaction)
+  const resDup = ingestExpenseSmsWithPendingMatch(res1.state, parsedSbi, { nowMs: t0 + 4 * 60 * 1000 });
+  assert.equal(resDup.ok, false);
+  assert.equal(resDup.status, 'duplicate');
+  assert.equal(resDup.state.transactions.length, 1);
+
+  // Expired pending intent (> 20 min) falls back to Unsorted for 1-tap triage
+  let stExpired = createPendingStoreIntent(res1.state, st.stores[0], { app: 'gpay', nowMs: t0 });
+  const lateSms = parseExpenseSMS(
+    'ICICI Bank Acct XX567 debited for Rs 140.00 on 25-Dec-26; UNKNOWN SHOP credited. UPI:635988887777.',
+    new Date(t0 + 25 * 60 * 1000)
+  );
+  assert.equal(matchSmsToPendingPayment(lateSms, stExpired.pendingPayment).matched, false);
+  const resExp = ingestExpenseSmsWithPendingMatch(stExpired, lateSms, { nowMs: t0 + 25 * 60 * 1000 });
+  assert.equal(resExp.ok, true);
+  assert.equal(resExp.status, 'expired_fallback_unsorted');
+  assert.equal(resExp.state.pendingPayment, null);
+  assert.equal(resExp.tx.amount, 140);
+  assert.equal(resExp.tx.unsorted, true);
+  assert.ok(resExp.tx.tags.includes('#unsorted'));
+  assert.equal(resExp.tx.upiRef, '635988887777');
 });

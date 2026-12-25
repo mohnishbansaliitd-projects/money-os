@@ -1,5 +1,9 @@
-// Money OS — IITD Edition (v3)
+// Money OS — IITD Edition (v12)
 // Pure, zero-dependency domain model & financial engine (ES module)
+
+import { DEFAULT_CAMPUS_ID, buildPresetStores, getCampusPreset } from './campus_presets.js';
+
+export const PENDING_PAYMENT_TTL_MS = 20 * 60 * 1000;
 
 export const RING_FENCE_IDS = ['protein', 'wishlist', 'buffer'];
 export const CAMPUS_IDS = ['campus', 'sda', 'commute', 'essentials', 'subscriptions', 'books'];
@@ -491,12 +495,13 @@ function sortTransactions(txs) {
 export function createEmptyState(allowance = 20000, refDate = new Date()) {
   const activeMonth = monthKeyFromDate(todayISO(refDate));
   return {
-    version: 9,
+    version: 12,
     allowance: Math.round(Number(allowance) || 20000),
     theme: 'auto',
     privacyMode: false,
     preferredPayApp: 'gpay',
     autoLaunchPayOnScan: true,
+    campusId: DEFAULT_CAMPUS_ID,
     activeMonth,
     isSampleData: false,
     parentsCoverProtein: false,
@@ -519,6 +524,7 @@ export function createEmptyState(allowance = 20000, refDate = new Date()) {
     subscriptions: [],
     parentAskItems: [],
     savedPayees: [],
+    stores: [],
     pendingPayment: null,
     rolloverHistory: [],
   };
@@ -572,12 +578,13 @@ export function createSampleState(refDate = new Date()) {
   const caps = getBucketCaps(20000, { parentsCoverProtein: true });
 
   return {
-    version: 9,
+    version: 12,
     allowance: 20000,
     theme: 'auto',
     privacyMode: false,
     preferredPayApp: 'gpay',
     autoLaunchPayOnScan: true,
+    campusId: DEFAULT_CAMPUS_ID,
     activeMonth,
     isSampleData: true,
     parentsCoverProtein: true,
@@ -629,6 +636,7 @@ export function createSampleState(refDate = new Date()) {
       { id: 'payee_nescafe', name: 'Nescafe IITD', pa: '', pn: 'Nescafe IITD', bucketId: 'campus', tags: ['#nescafe', '#campus'], rawParams: {}, smsAliases: ['nescafe'], scannedAt: null, updatedAt: stamp },
       { id: 'payee_sda', name: 'SDA Momos / Snacks', pa: '', pn: 'SDA Market', bucketId: 'sda', tags: ['#sda', '#momos'], rawParams: {}, smsAliases: ['sda momos'], scannedAt: null, updatedAt: stamp },
     ],
+    stores: buildPresetStores('iitd', stamp),
     pendingPayment: null,
     rolloverHistory: [],
   };
@@ -1243,48 +1251,326 @@ export function deleteSavedPayee(state, id) {
   };
 }
 
+// --- Campus Store QR Directory & Pending Intent Helpers (v12) ---
+
+function normalizeCampusId(raw) {
+  if (typeof raw !== 'string') return DEFAULT_CAMPUS_ID;
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || DEFAULT_CAMPUS_ID;
+}
+
+function normalizeStoreRawUri(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^upi:\/\/pay\?/i.test(trimmed) ? trimmed : '';
+}
+
+function normalizeStoreEntry(s, fallbackCampusId = DEFAULT_CAMPUS_ID, fallbackStamp = nowISO()) {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+  const name = String(s.name || s.payeeName || '').trim();
+  if (!name) return null;
+  const id = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : makeId('store');
+  const category = BUCKET_MAP[s.category] ? s.category : (BUCKET_MAP[s.bucketId] ? s.bucketId : 'campus');
+  const campusId = normalizeCampusId(s.campusId || fallbackCampusId);
+  const upiUriRaw = normalizeStoreRawUri(s.upiUriRaw ?? s.rawQr ?? '');
+  const payeeName = String(s.payeeName || s.pn || name).trim();
+  const vpa = typeof (s.vpa ?? s.pa) === 'string' ? String(s.vpa ?? s.pa).trim() : '';
+  const lastUsedAt = typeof s.lastUsedAt === 'string' && s.lastUsedAt.trim() ? s.lastUsedAt.trim() : null;
+  const tapCount = Math.max(0, Math.round(Number(s.tapCount) || 0));
+  const tags = normalizeTagsList(s.tags);
+  const smsAliases = normalizeSmsAliases(s.smsAliases);
+  const rawParams = sanitizeRawParams(s.rawParams);
+  const updatedAt = typeof s.updatedAt === 'string' && tsOf(s.updatedAt) > 0 ? s.updatedAt : fallbackStamp;
+
+  return {
+    id,
+    name,
+    category,
+    campusId,
+    upiUriRaw,
+    payeeName,
+    vpa,
+    lastUsedAt,
+    tapCount,
+    tags,
+    smsAliases,
+    rawParams,
+    updatedAt,
+  };
+}
+
+export function upsertStore(state, store) {
+  const name = String(store?.name || store?.payeeName || '').trim();
+  if (!name) return state;
+  const prev = Array.isArray(state.stores) ? state.stores : [];
+  const id = typeof store?.id === 'string' && store.id.trim() ? store.id.trim() : makeId('store');
+  const existing = prev.find((s) => s.id === id);
+  const stamp = nowISO();
+
+  const rawCategory = store?.category ?? store?.bucketId ?? existing?.category ?? 'campus';
+  const category = BUCKET_MAP[rawCategory] ? rawCategory : 'campus';
+  const campusId = normalizeCampusId(store?.campusId ?? existing?.campusId ?? state.campusId ?? DEFAULT_CAMPUS_ID);
+  const upiUriRaw =
+    store?.upiUriRaw !== undefined
+      ? normalizeStoreRawUri(store.upiUriRaw)
+      : store?.rawQr !== undefined
+        ? normalizeStoreRawUri(store.rawQr)
+        : normalizeStoreRawUri(existing?.upiUriRaw || '');
+  const vpa =
+    store?.vpa !== undefined
+      ? String(store.vpa || '').trim()
+      : store?.pa !== undefined
+        ? String(store.pa || '').trim()
+        : String(existing?.vpa || '').trim();
+  const payeeName = String(store?.payeeName || store?.pn || existing?.payeeName || name).trim();
+  const lastUsedAt =
+    store?.lastUsedAt !== undefined
+      ? typeof store.lastUsedAt === 'string' && store.lastUsedAt.trim()
+        ? store.lastUsedAt.trim()
+        : null
+      : existing?.lastUsedAt || null;
+  const tapCount =
+    store?.tapCount !== undefined
+      ? Math.max(0, Math.round(Number(store.tapCount) || 0))
+      : Math.max(0, Math.round(Number(existing?.tapCount) || 0));
+  const tags = store?.tags !== undefined ? normalizeTagsList(store.tags) : normalizeTagsList(existing?.tags);
+  const smsAliases =
+    store?.smsAliases !== undefined
+      ? normalizeSmsAliases(store.smsAliases)
+      : normalizeSmsAliases(existing?.smsAliases);
+  const rawParams =
+    store?.rawParams !== undefined
+      ? sanitizeRawParams(store.rawParams)
+      : sanitizeRawParams(existing?.rawParams);
+
+  const entry = {
+    id,
+    name,
+    category,
+    campusId,
+    upiUriRaw,
+    payeeName,
+    vpa,
+    lastUsedAt,
+    tapCount,
+    tags,
+    smsAliases,
+    rawParams,
+    updatedAt: stamp,
+  };
+
+  const next = existing ? prev.map((s) => (s.id === id ? entry : s)) : [...prev, entry];
+  return {
+    ...state,
+    updatedAt: stamp,
+    stores: next,
+  };
+}
+
+export function deleteStore(state, id) {
+  const prev = Array.isArray(state.stores) ? state.stores : [];
+  const next = prev.filter((s) => s.id !== id);
+  if (next.length === prev.length) return state;
+  const stamp = nowISO();
+  return {
+    ...state,
+    updatedAt: stamp,
+    deletedIds: capDeletedIds([{ id, deletedAt: stamp }, ...(state.deletedIds || [])]),
+    stores: next,
+  };
+}
+
+export function recordStoreTap(state, storeId, nowIso = nowISO()) {
+  const prev = Array.isArray(state.stores) ? state.stores : [];
+  let changed = false;
+  const next = prev.map((s) => {
+    if (s.id !== storeId) return s;
+    changed = true;
+    return {
+      ...s,
+      tapCount: Math.max(0, Math.round(Number(s.tapCount) || 0)) + 1,
+      lastUsedAt: nowIso,
+      updatedAt: nowIso,
+    };
+  });
+  if (!changed) return state;
+  return {
+    ...state,
+    updatedAt: nowIso,
+    stores: next,
+  };
+}
+
+export function loadCampusPreset(
+  state,
+  campusId = DEFAULT_CAMPUS_ID,
+  { overwrite = false, customPreset = null } = {}
+) {
+  const stamp = nowISO();
+  const targetCampusId = normalizeCampusId(customPreset?.id || campusId);
+  let incoming;
+  if (customPreset && Array.isArray(customPreset.stores)) {
+    incoming = customPreset.stores
+      .map((s) =>
+        normalizeStoreEntry(
+          {
+            ...s,
+            campusId: targetCampusId,
+            upiUriRaw: '',
+            vpa: '',
+            lastUsedAt: null,
+            tapCount: 0,
+            rawParams: {},
+          },
+          targetCampusId,
+          stamp
+        )
+      )
+      .filter(Boolean);
+  } else {
+    if (!getCampusPreset(targetCampusId)) return state;
+    incoming = buildPresetStores(targetCampusId, stamp);
+  }
+
+  const prev = Array.isArray(state.stores) ? state.stores : [];
+  const next = overwrite ? [...incoming] : [...prev];
+  if (!overwrite) {
+    const existingIds = new Set(prev.map((s) => s.id));
+    for (const store of incoming) {
+      if (!existingIds.has(store.id)) {
+        next.push(store);
+        existingIds.add(store.id);
+      }
+    }
+  }
+
+  return {
+    ...state,
+    campusId: targetCampusId,
+    updatedAt: stamp,
+    stores: next,
+  };
+}
+
+function normalizePayAppName(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  if (key === 'phonepe') return 'PhonePe';
+  if (key === 'paytm') return 'Paytm';
+  return 'GPay';
+}
+
+function normalizePendingStatus(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  if (key === 'matched' || key === 'expired' || key === 'awaiting_sms') return key;
+  return 'awaiting_sms';
+}
+
+export function isPendingPaymentActive(pending, nowMs = Date.now(), ttlMs = PENDING_PAYMENT_TTL_MS) {
+  if (!pending || typeof pending !== 'object') return false;
+  if (pending.status === 'expired' || pending.status === 'matched') return false;
+  const createdMs = Number(pending.createdAt);
+  if (!Number.isFinite(createdMs) || createdMs <= 0) return false;
+  const effectiveTtl = Number.isFinite(Number(pending.ttlMs)) && Number(pending.ttlMs) > 0
+    ? Number(pending.ttlMs)
+    : ttlMs;
+  const elapsed = nowMs - createdMs;
+  return elapsed >= -60000 && elapsed <= effectiveTtl;
+}
+
 export function setPendingPayment(state, pending) {
   if (!pending || typeof pending !== 'object') {
     return { ...state, pendingPayment: null };
   }
-  const amount = Math.round(Number(pending.amount) || 0);
-  if (amount <= 0) return state;
-  const bucketId = BUCKET_MAP[pending.bucketId] ? pending.bucketId : 'campus';
-  const payeeName = String(pending.payeeName || pending.name || BUCKET_MAP[bucketId].shortName).trim();
-  const pa = typeof pending.pa === 'string' ? pending.pa.trim() : '';
-  const note = String(pending.note || payeeName).trim();
+  const amount = Math.max(0, Math.round(Number(pending.amount) || 0));
+  const storeId = typeof pending.storeId === 'string' && pending.storeId.trim() ? pending.storeId.trim() : null;
+  const rawName = String(pending.storeName || pending.payeeName || pending.name || '').trim();
+  const status = normalizePendingStatus(pending.status);
+  const allowZero = Boolean(storeId || rawName || status === 'awaiting_sms');
+  if (amount <= 0 && !allowZero) return state;
+
+  const rawBucket = pending.category || pending.bucketId;
+  const bucketId = BUCKET_MAP[rawBucket] ? rawBucket : 'campus';
+  const storeName = rawName || BUCKET_MAP[bucketId].shortName;
+  const pa = typeof (pending.pa ?? pending.vpa) === 'string' ? String(pending.pa ?? pending.vpa).trim() : '';
+  const note = String(pending.note || storeName).trim();
   const tags = normalizeTagsList(pending.tags);
-  const app = String(pending.app || '').toLowerCase() === 'gpay' ? 'GPay' : 'PhonePe';
+  const app = normalizePayAppName(pending.app);
+  const createdAt = Number.isFinite(Number(pending.createdAt)) ? Number(pending.createdAt) : Date.now();
+  const ttlMs = Number.isFinite(Number(pending.ttlMs)) && Number(pending.ttlMs) > 0
+    ? Number(pending.ttlMs)
+    : PENDING_PAYMENT_TTL_MS;
 
   return {
     ...state,
     pendingPayment: {
       id: typeof pending.id === 'string' && pending.id.trim() ? pending.id.trim() : makeId('pend'),
+      storeId,
+      storeName,
+      category: bucketId,
       amount,
-      payeeName,
+      payeeName: storeName,
       pa,
       bucketId,
       note,
       tags,
       app,
-      createdAt: Number(pending.createdAt) || Date.now(),
+      status,
+      createdAt,
+      ttlMs,
     },
   };
 }
 
-export function confirmPendingPayment(state, refDate = new Date()) {
+export function createPendingStoreIntent(
+  state,
+  store,
+  { app = 'gpay', nowMs = Date.now(), ttlMs = PENDING_PAYMENT_TTL_MS } = {}
+) {
+  if (!store || typeof store !== 'object') return state;
+  const iso = new Date(nowMs).toISOString();
+  const tapped = store.id ? recordStoreTap(state, store.id, iso) : state;
+  return setPendingPayment(tapped, {
+    storeId: store.id || null,
+    storeName: store.name || store.payeeName || 'Campus Store',
+    category: store.category || store.bucketId || 'campus',
+    payeeName: store.payeeName || store.name || 'Campus Store',
+    pa: store.vpa || store.pa || '',
+    amount: 0,
+    note: store.name || store.payeeName || 'Campus Store',
+    tags: Array.isArray(store.tags) ? store.tags : [],
+    app,
+    status: 'awaiting_sms',
+    createdAt: nowMs,
+    ttlMs,
+  });
+}
+
+export function confirmPendingPayment(state, refDate = new Date(), overrideAmount = null) {
   const pending = state.pendingPayment;
   if (!pending || typeof pending !== 'object') {
     return { state, tx: null };
   }
+  const finalAmount = overrideAmount !== null && overrideAmount !== undefined
+    ? Math.round(Number(overrideAmount) || 0)
+    : Math.round(Number(pending.amount) || 0);
+  if (finalAmount <= 0) {
+    return { state, tx: null };
+  }
   const txId = makeId('tx');
   const stamp = nowISO();
+  const bucketId = BUCKET_MAP[pending.category || pending.bucketId]
+    ? (pending.category || pending.bucketId)
+    : 'campus';
   const withTx = addTransaction(state, {
     id: txId,
     date: todayISO(refDate),
-    amount: pending.amount,
-    bucketId: pending.bucketId,
-    note: pending.note || pending.payeeName || BUCKET_MAP[pending.bucketId]?.shortName || 'UPI Payment',
+    amount: finalAmount,
+    bucketId,
+    note: pending.note || pending.storeName || pending.payeeName || BUCKET_MAP[bucketId]?.shortName || 'UPI Payment',
     tags: pending.tags || [],
     source: 'upi-pay',
     upiRef: null,
@@ -1306,6 +1592,131 @@ export function cancelPendingPayment(state) {
   return {
     ...state,
     pendingPayment: null,
+  };
+}
+
+export function ingestExpenseSmsWithPendingMatch(
+  state,
+  parsedSms,
+  { nowMs = Date.now(), ttlMs = PENDING_PAYMENT_TTL_MS } = {}
+) {
+  const amount = Math.round(Number(parsedSms?.amount) || 0);
+  if (!parsedSms || typeof parsedSms !== 'object' || !Number.isFinite(amount) || amount <= 0) {
+    return {
+      ok: false,
+      status: 'ignored',
+      reason: 'invalid_sms',
+      state,
+      tx: null,
+      toast: 'No debit amount found in SMS',
+    };
+  }
+
+  const refRaw = parsedSms.refId ?? parsedSms.upiRef ?? null;
+  const refId = typeof refRaw === 'string' && refRaw.trim() ? refRaw.trim() : null;
+  if (refId) {
+    const refLower = refId.toLowerCase();
+    const dup = (state.transactions || []).some(
+      (tx) => typeof tx?.upiRef === 'string' && tx.upiRef.trim().toLowerCase() === refLower
+    );
+    if (dup) {
+      return {
+        ok: false,
+        status: 'duplicate',
+        reason: 'duplicate_ref',
+        refId,
+        state,
+        tx: null,
+        toast: 'Already logged (duplicate UPI Ref)',
+      };
+    }
+  }
+
+  const checkTs = Number.isFinite(Number(parsedSms.timestamp)) && Number(parsedSms.timestamp) > 0
+    ? Number(parsedSms.timestamp)
+    : nowMs;
+  const date =
+    typeof parsedSms.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsedSms.date)
+      ? parsedSms.date
+      : todayISO(new Date(checkTs));
+
+  const pending = state.pendingPayment;
+  const hadPending = Boolean(pending && typeof pending === 'object');
+  const activeMatch = isPendingPaymentActive(pending, checkTs, ttlMs);
+  const txId = makeId('tx');
+  const stamp = new Date(checkTs).toISOString();
+
+  if (activeMatch) {
+    const category = BUCKET_MAP[pending.category || pending.bucketId]
+      ? (pending.category || pending.bucketId)
+      : 'campus';
+    const storeName = String(pending.storeName || pending.payeeName || BUCKET_MAP[category].shortName).trim();
+    const tags = normalizeTagsList([...(Array.isArray(pending.tags) ? pending.tags : []), '#upi']).filter(
+      (t) => t !== '#unsorted'
+    );
+    const appLabel = normalizePayAppName(pending.app);
+    const withTx = addTransaction(state, {
+      id: txId,
+      date,
+      amount,
+      bucketId: category,
+      note: storeName,
+      tags,
+      upiRef: refId,
+      source: 'upi-sms',
+      unsorted: false,
+      updatedAt: stamp,
+    });
+    const tx = withTx.transactions.find((t) => t.id === txId) || null;
+    const nextState = {
+      ...withTx,
+      updatedAt: stamp,
+      pendingPayment: null,
+    };
+    return {
+      ok: true,
+      status: 'matched_pending',
+      matchedStoreId: pending.storeId || null,
+      storeName,
+      category,
+      tx,
+      state: nextState,
+      toast: `Logged ${formatINR(amount)} at ${storeName} via ${appLabel} SMS`,
+    };
+  }
+
+  const fallbackBucket =
+    parsedSms.bucketId && BUCKET_MAP[parsedSms.bucketId] ? parsedSms.bucketId : 'campus';
+  const fallbackNote = String(parsedSms.merchantHint || parsedSms.merchant || 'UPI Payment').trim();
+  const withTx = addTransaction(state, {
+    id: txId,
+    date,
+    amount,
+    bucketId: fallbackBucket,
+    note: fallbackNote,
+    tags: ['#unsorted', '#upi'],
+    upiRef: refId,
+    source: 'upi-sms',
+    unsorted: true,
+    updatedAt: stamp,
+  });
+  const tx = withTx.transactions.find((t) => t.id === txId) || null;
+  const nextState = {
+    ...withTx,
+    updatedAt: stamp,
+    pendingPayment: null,
+  };
+  return {
+    ok: true,
+    status: hadPending ? 'expired_fallback_unsorted' : 'no_pending_unsorted',
+    matchedStoreId: null,
+    storeName: null,
+    category: fallbackBucket,
+    tx,
+    state: nextState,
+    toast: hadPending
+      ? `Pending intent expired — logged ${formatINR(amount)} as Unsorted`
+      : `Logged ${formatINR(amount)} as Unsorted`,
   };
 }
 
@@ -1811,19 +2222,21 @@ export function mergeStates(localState, remoteState) {
   const subscriptions = mergeArrayByKey(local.subscriptions, remote.subscriptions, 'id', deletedMap);
   const parentAskItems = mergeArrayByKey(local.parentAskItems, remote.parentAskItems, 'id', deletedMap);
   const savedPayees = mergeArrayByKey(local.savedPayees, remote.savedPayees, 'id', deletedMap);
+  const stores = mergeArrayByKey(local.stores, remote.stores, 'id', deletedMap);
   const rolloverHistory = mergeArrayByKey(local.rolloverHistory, remote.rolloverHistory, 'month', null);
 
   // Scalar settings prefer newer top-level updatedAt
   const primary = tsOf(remote.updatedAt) > tsOf(local.updatedAt) ? remote : local;
 
   return {
-    version: 9,
+    version: 12,
     allowance: primary.allowance,
     theme: primary.theme,
     // Keep privacyMode & scan-pay preferences strictly device-local
     privacyMode: Boolean(local.privacyMode),
     preferredPayApp: ['gpay', 'phonepe', 'paytm'].includes(local.preferredPayApp) ? local.preferredPayApp : 'gpay',
     autoLaunchPayOnScan: typeof local.autoLaunchPayOnScan === 'boolean' ? local.autoLaunchPayOnScan : true,
+    campusId: normalizeCampusId(primary.campusId || DEFAULT_CAMPUS_ID),
     activeMonth: primary.activeMonth,
     isSampleData: Boolean(local.isSampleData && remote.isSampleData),
     parentsCoverProtein: Boolean(primary.parentsCoverProtein),
@@ -1842,6 +2255,7 @@ export function mergeStates(localState, remoteState) {
     subscriptions,
     parentAskItems,
     savedPayees,
+    stores,
     // Keep pendingPayment local-safe (never overwrite local waiting confirmation!)
     pendingPayment: local.pendingPayment || remote.pendingPayment || null,
     rolloverHistory,
@@ -2024,27 +2438,72 @@ export function validateAndNormalizeState(parsed) {
         })
     : [];
 
+  const campusId = normalizeCampusId(parsed.campusId || DEFAULT_CAMPUS_ID);
+  let stores;
+  if (Array.isArray(parsed.stores)) {
+    stores = parsed.stores
+      .map((s) => normalizeStoreEntry(s, campusId, fallbackStamp))
+      .filter(Boolean);
+  } else {
+    const migratedFromPayees = savedPayees
+      .filter((p) => (p.pa && p.pa.trim()) || (p.rawQr && p.rawQr.trim()))
+      .map((p) =>
+        normalizeStoreEntry(
+          {
+            id: p.id,
+            name: p.name,
+            category: p.bucketId,
+            campusId,
+            upiUriRaw: p.rawQr || '',
+            payeeName: p.pn || p.name,
+            vpa: p.pa || '',
+            tags: p.tags,
+            smsAliases: p.smsAliases,
+            rawParams: p.rawParams,
+            lastUsedAt: p.scannedAt || null,
+            tapCount: 0,
+            updatedAt: p.updatedAt,
+          },
+          campusId,
+          fallbackStamp
+        )
+      )
+      .filter(Boolean);
+    if (migratedFromPayees.length) {
+      stores = migratedFromPayees;
+    } else if (parsed.isSampleData) {
+      stores = buildPresetStores(campusId, fallbackStamp);
+    } else {
+      stores = [];
+    }
+  }
+
   let pendingPayment = null;
   if (parsed.pendingPayment && typeof parsed.pendingPayment === 'object' && !Array.isArray(parsed.pendingPayment)) {
     const pp = parsed.pendingPayment;
-    const amt = Math.round(Number(pp.amount) || 0);
-    if (amt > 0) {
-      const bucketId = BUCKET_MAP[pp.bucketId] ? pp.bucketId : 'campus';
-      const payeeName = String(pp.payeeName || BUCKET_MAP[bucketId].shortName).trim();
+    const amt = Math.max(0, Math.round(Number(pp.amount) || 0));
+    const storeId = typeof pp.storeId === 'string' && pp.storeId.trim() ? pp.storeId.trim() : null;
+    const rawName = String(pp.storeName || pp.payeeName || pp.name || '').trim();
+    const status = normalizePendingStatus(pp.status);
+    if (amt > 0 || storeId || rawName) {
+      const rawBucket = pp.category || pp.bucketId;
+      const bucketId = BUCKET_MAP[rawBucket] ? rawBucket : 'campus';
+      const storeName = rawName || BUCKET_MAP[bucketId].shortName;
       pendingPayment = {
         id: typeof pp.id === 'string' && pp.id.trim() ? pp.id.trim() : makeId('pend'),
+        storeId,
+        storeName,
+        category: bucketId,
         amount: amt,
-        payeeName,
-        pa: typeof pp.pa === 'string' ? pp.pa.trim() : '',
+        payeeName: storeName,
+        pa: typeof (pp.pa ?? pp.vpa) === 'string' ? String(pp.pa ?? pp.vpa).trim() : '',
         bucketId,
-        note: String(pp.note || payeeName).trim(),
+        note: String(pp.note || storeName).trim(),
         tags: normalizeTagsList(pp.tags),
-        app: String(pp.app || '').toLowerCase() === 'gpay'
-          ? 'GPay'
-          : String(pp.app || '').toLowerCase() === 'paytm'
-            ? 'Paytm'
-            : 'PhonePe',
+        app: normalizePayAppName(pp.app),
+        status,
         createdAt: Number.isFinite(Number(pp.createdAt)) ? Number(pp.createdAt) : Date.now(),
+        ttlMs: Number.isFinite(Number(pp.ttlMs)) && Number(pp.ttlMs) > 0 ? Number(pp.ttlMs) : PENDING_PAYMENT_TTL_MS,
       };
     }
   }
@@ -2056,12 +2515,13 @@ export function validateAndNormalizeState(parsed) {
     typeof parsed.autoLaunchPayOnScan === 'boolean' ? parsed.autoLaunchPayOnScan : true;
 
   return {
-    version: 9,
+    version: 12,
     allowance,
     theme,
     privacyMode: Boolean(parsed.privacyMode),
     preferredPayApp,
     autoLaunchPayOnScan,
+    campusId,
     activeMonth,
     isSampleData: Boolean(parsed.isSampleData),
     parentsCoverProtein: Boolean(parsed.parentsCoverProtein),
@@ -2080,6 +2540,7 @@ export function validateAndNormalizeState(parsed) {
     subscriptions,
     parentAskItems,
     savedPayees,
+    stores,
     pendingPayment,
     rolloverHistory,
   };

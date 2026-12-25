@@ -151,29 +151,30 @@ function matchSavedPayeeForMerchant(merchant, rawContext, savedPayees) {
   if (!normHay) return null;
 
   for (const payee of savedPayees) {
-    if (!payee || !payee.bucketId) continue;
-    const pa = typeof payee.pa === 'string' ? payee.pa.trim().toLowerCase() : '';
-    const pn = typeof payee.pn === 'string' ? payee.pn.trim().toLowerCase() : '';
+    const resolvedBucket = payee?.bucketId || payee?.category;
+    if (!payee || !resolvedBucket) continue;
+    const pa = typeof (payee.pa ?? payee.vpa) === 'string' ? String(payee.pa ?? payee.vpa).trim().toLowerCase() : '';
+    const pn = typeof (payee.pn ?? payee.payeeName) === 'string' ? String(payee.pn ?? payee.payeeName).trim().toLowerCase() : '';
     const name = typeof payee.name === 'string' ? payee.name.trim().toLowerCase() : '';
     const aliases = Array.isArray(payee.smsAliases) ? payee.smsAliases : [];
 
     // 1) Exact VPA
-    if (pa && hay.includes(pa)) return payee;
+    if (pa && hay.includes(pa)) return { ...payee, bucketId: resolvedBucket };
     // 2) VPA handle (len >= 5, non-generic)
     if (pa.includes('@')) {
       const handle = pa.split('@')[0];
       if (handle.length >= 5 && !GENERIC_VPA_HANDLES.has(handle) && hay.includes(handle)) {
-        return payee;
+        return { ...payee, bucketId: resolvedBucket };
       }
     }
     // 3) Payee pn (len >= 4)
-    if (pn.length >= 4 && hay.includes(pn)) return payee;
+    if (pn.length >= 4 && hay.includes(pn)) return { ...payee, bucketId: resolvedBucket };
     // 4) Payee display name (len >= 4)
-    if (name.length >= 4 && hay.includes(name)) return payee;
+    if (name.length >= 4 && hay.includes(name)) return { ...payee, bucketId: resolvedBucket };
     // 5) Custom smsAliases (len >= 3)
     for (const alias of aliases) {
       const a = String(alias || '').trim().toLowerCase();
-      if (a.length >= 3 && hay.includes(a)) return payee;
+      if (a.length >= 3 && hay.includes(a)) return { ...payee, bucketId: resolvedBucket };
     }
   }
   return null;
@@ -278,7 +279,7 @@ function shouldSkipSMS(text) {
     return true;
   }
 
-  const hasDebitVerb = /\b(?:debited|withdrawn|spent|paid)\b/.test(lower);
+  const hasDebitVerb = /\b(?:debited|withdrawn|spent|paid|sent)\b/.test(lower);
 
   // Explicit credits to user's own account / refunds / deposits
   if (
@@ -309,14 +310,17 @@ function detectBank(text) {
   const lower = text.toLowerCase();
   if (/\bsbi\b|state\s*bank/.test(lower)) return 'SBI';
   if (/\bicici\b/.test(lower)) return 'ICICI';
+  if (/\bhdfc\b/.test(lower)) return 'HDFC';
+  if (/\baxis\b/.test(lower)) return 'AXIS';
+  if (/\bkotak\b/.test(lower)) return 'KOTAK';
   return 'UPI';
 }
 
 function extractAmount(text) {
-  // Prefer amount right next to debited/paid/spent or Rs/INR/₹
+  // Prefer amount right next to debited/paid/spent/sent or Rs/INR/₹
   const patterns = [
-    /(?:debited\s+(?:by|for|with)|paid|spent)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i,
-    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:is\s+)?(?:debited|has\s+been\s+debited|paid|spent)/i,
+    /(?:debited\s+(?:by|for|with)|paid|spent|sent)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:is\s+)?(?:debited|has\s+been\s+debited|paid|spent|sent)/i,
     /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i,
   ];
   for (const re of patterns) {
@@ -436,6 +440,66 @@ export function parseBankSMSText(rawText, refDate = new Date(), savedPayees = []
   });
 
   return results;
+}
+
+export function parseExpenseSMS(rawText, refDate = new Date()) {
+  const items = parseBankSMSText(rawText, refDate, []);
+  if (!items.length) return null;
+  const first = items[0];
+  const timestamp = refDate instanceof Date
+    ? refDate.getTime()
+    : (Number.isFinite(Number(refDate)) ? Number(refDate) : (Date.parse(String(refDate || '')) || Date.now()));
+  return {
+    amount: first.amount,
+    refId: first.upiRef || null,
+    upiRef: first.upiRef || null,
+    merchantHint: first.merchant || 'UPI Payment',
+    bank: first.bank || 'UPI',
+    date: first.date,
+    bucketId: first.bucketId,
+    timestamp,
+    raw: first.raw,
+  };
+}
+
+export function matchSmsToPendingPayment(
+  parsedSms,
+  pendingPayment,
+  { nowMs = Date.now(), ttlMs = 20 * 60 * 1000 } = {}
+) {
+  if (!parsedSms || !Number.isFinite(Number(parsedSms.amount)) || Number(parsedSms.amount) <= 0) {
+    return { matched: false, reason: 'invalid_sms' };
+  }
+  if (!pendingPayment || typeof pendingPayment !== 'object') {
+    return { matched: false, reason: 'no_pending' };
+  }
+  if (pendingPayment.status === 'expired' || pendingPayment.status === 'matched') {
+    return { matched: false, reason: 'expired' };
+  }
+  const createdMs = Number(pendingPayment.createdAt);
+  if (!Number.isFinite(createdMs) || createdMs <= 0) {
+    return { matched: false, reason: 'expired' };
+  }
+  const checkTs = Number.isFinite(Number(parsedSms.timestamp)) && Number(parsedSms.timestamp) > 0
+    ? Number(parsedSms.timestamp)
+    : nowMs;
+  const effectiveTtl = Number.isFinite(Number(pendingPayment.ttlMs)) && Number(pendingPayment.ttlMs) > 0
+    ? Number(pendingPayment.ttlMs)
+    : ttlMs;
+  const elapsed = checkTs - createdMs;
+  if (elapsed < -60000 || elapsed > effectiveTtl) {
+    return { matched: false, reason: 'expired' };
+  }
+
+  return {
+    matched: true,
+    reason: 'pending_intent',
+    storeId: pendingPayment.storeId || null,
+    storeName: pendingPayment.storeName || pendingPayment.payeeName || 'Campus Store',
+    category: pendingPayment.category || pendingPayment.bucketId || 'campus',
+    tags: Array.isArray(pendingPayment.tags) ? [...pendingPayment.tags] : [],
+    app: pendingPayment.app || 'GPay',
+  };
 }
 
 function parseCSVLine(line) {
